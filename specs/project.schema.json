@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "project.schema.json",
+  "title": "VentoProject",
+  "description": "vento.project.json 项目清单（docs/architecture/09-project-structure.md §3）。",
+  "version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["vento", "id", "name", "entry"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选的 Schema 自描述指针。"
+    },
+    "vento": {
+      "type": "string",
+      "description": "项目清单格式版本（与 Schema version 对应），用于 Migration。",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "examples": ["0.1"]
+    },
+    "id": {
+      "type": "string",
+      "description": "项目稳定 ID。",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "description": "项目显示名。",
+      "minLength": 1
+    },
+    "entry": {
+      "$ref": "./asset-ref.schema.json",
+      "description": "入口场景引用（UID + path 双轨）。"
+    },
+    "platforms": {
+      "type": "object",
+      "description": "按运行平台覆盖后端选择与最低 Feature Level。不覆盖能力检测本身。",
+      "additionalProperties": { "$ref": "#/$defs/platformConfig" },
+      "properties": {
+        "web": { "$ref": "#/$defs/platformConfig" },
+        "android": { "$ref": "#/$defs/platformConfig" },
+        "wechat": { "$ref": "#/$defs/platformConfig" },
+        "douyin": { "$ref": "#/$defs/platformConfig" }
+      }
+    },
+    "services": {
+      "type": "array",
+      "description": "项目依赖的平台服务。vento build --platform X 校验该平台是否满足，缺失则报错。",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "account",
+          "ads",
+          "commerce",
+          "update",
+          "remote-assets",
+          "compliance",
+          "social",
+          "analytics",
+          "gameplay-state"
+        ]
+      }
+    },
+    "quality": {
+      "$ref": "#/$defs/qualityConfig",
+      "description": "画质与性能目标。"
+    },
+    "extensions": {
+      "type": "object",
+      "description": "约定目录之外的扩展目录登记，必须写明用途（§2.1）。",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "platformConfig": {
+      "type": "object",
+      "description": "单个运行平台的配置。",
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "type": "string",
+          "description": "渲染后端选择。auto 仍会做能力检测；显式指定 webgpu 时失败即报错，不静默降级。",
+          "enum": ["auto", "webgpu", "webgl2"],
+          "default": "auto"
+        },
+        "minFeatureLevel": {
+          "type": "integer",
+          "description": "项目声明的最低 Feature Level（L0–L3）。运行时检测不满足则报错。",
+          "minimum": 0,
+          "maximum": 3,
+          "default": 0
+        },
+        "subpackages": {
+          "type": "array",
+          "description": "平台分包边界（微信 game.json 的 subpackages 由它生成）。",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "qualityConfig": {
+      "type": "object",
+      "description": "画质与性能目标。",
+      "additionalProperties": false,
+      "properties": {
+        "targetFPS": {
+          "type": "number",
+          "description": "目标帧率。",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  }
+}

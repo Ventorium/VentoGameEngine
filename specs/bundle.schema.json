@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bundle.schema.json",
+  "title": "VentoBundle",
+  "description": "bundles/*.bundle.json 资源分组定义（docs/architecture/09-project-structure.md §8）。",
+  "version": 1,
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["version", "id", "name"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选的 Schema 自描述指针。"
+    },
+    "version": {
+      "type": "integer",
+      "description": "文件格式版本，用于 Migration（ADR-0005 §4）。",
+      "minimum": 1
+    },
+    "id": {
+      "type": "string",
+      "description": "稳定 ID。",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "description": "显示名。",
+      "minLength": 1
+    },
+    "delivery": {
+      "type": "string",
+      "description": "交付方式：bundled 随包 / subpackage 平台分包 / remote CDN 远程包。",
+      "enum": ["bundled", "subpackage", "remote"]
+    },
+    "priority": {
+      "type": "integer",
+      "description": "加载优先级，数值越小越先加载。",
+      "minimum": 0
+    },
+    "estimatedBytes": {
+      "type": "integer",
+      "description": "预估体积，纳入 Memory Budget（§8：不允许无限制预加载）。",
+      "minimum": 0
+    },
+    "includes": {
+      "type": "array",
+      "description": "本组包含的资源（UID + path 双轨）。",
+      "items": { "$ref": "./asset-ref.schema.json" }
+    },
+    "preloadWith": {
+      "type": ["object", "null"],
+      "description": "随本组一起预加载的另一个 bundle 引用；无则省略。",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "path": { "type": "string", "minLength": 1 }
+      },
+      "required": ["uid", "path"],
+      "additionalProperties": false
+    }
+  }
+}

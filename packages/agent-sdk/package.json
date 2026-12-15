@@ -1,0 +1,13 @@
+{
+  "name": "@ventogame/agent-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame Agent SDK：Project API / Schema 校验 / 规范化 JSON / UID 注册表（工具链专用，不进 Runtime）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

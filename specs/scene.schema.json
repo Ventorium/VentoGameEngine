@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scene.schema.json",
+  "title": "VentoScene",
+  "description": "scenes/*.scene.json 场景文件（docs/architecture/09-project-structure.md §6）。",
+  "version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "id"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选的 Schema 自描述指针。"
+    },
+    "version": {
+      "type": "integer",
+      "description": "场景文件格式版本，用于 Schema Migration（ADR-0005 §4）。",
+      "minimum": 1
+    },
+    "id": {
+      "type": "string",
+      "description": "场景稳定 ID。",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "description": "场景显示名。",
+      "minLength": 1
+    },
+    "environment": {
+      "$ref": "./asset-ref.schema.json",
+      "description": "环境预设引用（env/*.env.json）。"
+    },
+    "camera": {
+      "$ref": "#/$defs/camera",
+      "description": "初始相机。"
+    },
+    "entities": {
+      "type": "array",
+      "description": "实体列表（扁平存储，父子关系由 parent 表达）。",
+      "items": { "$ref": "#/$defs/entity" }
+    }
+  },
+  "$defs": {
+    "camera": {
+      "type": "object",
+      "description": "场景初始相机。",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "投影类型。",
+          "enum": ["orthographic", "perspective"]
+        },
+        "zoom": {
+          "type": "number",
+          "description": "缩放倍率。",
+          "exclusiveMinimum": 0
+        },
+        "position": {
+          "type": "array",
+          "description": "相机位置 [x, y, z]。",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "number" }
+        }
+      }
+    },
+    "entity": {
+      "type": "object",
+      "description": "场景实体。",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "实体稳定 ID，重命名实体不改 id。",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "实体显示名。"
+        },
+        "parent": {
+          "type": ["string", "null"],
+          "description": "父实体 id；顶层实体省略或写 null。"
+        },
+        "components": {
+          "type": "object",
+          "description": "组件类型名 → 组件实例。实例的精确校验由 Validator 结合组件注册表完成，本 Schema 只保证是 object。",
+          "additionalProperties": { "type": "object" }
+        }
+      }
+    }
+  }
+}

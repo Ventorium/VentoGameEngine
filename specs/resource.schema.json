@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "resource.schema.json",
+  "title": "VentoResource",
+  "description": "resources/*.res.json 数据资源通用基类（docs/architecture/09-project-structure.md §7.2）。每类资源有独立 Schema（同样放在 specs/），通过 allOf 引用本基类并追加自己的字段。",
+  "version": 1,
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["version", "id", "name"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选的 Schema 自描述指针。"
+    },
+    "version": {
+      "type": "integer",
+      "description": "文件格式版本，用于 Migration（ADR-0005 §4）。",
+      "minimum": 1
+    },
+    "id": {
+      "type": "string",
+      "description": "稳定 ID。",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "description": "显示名。",
+      "minLength": 1
+    },
+    "type": {
+      "type": "string",
+      "description": "资源类型（由具体资源 Schema 收窄为 enum）。",
+      "minLength": 1
+    },
+    "refs": {
+      "type": "array",
+      "description": "对其他资源的引用（UID + path 双轨）。",
+      "items": { "$ref": "./asset-ref.schema.json" }
+    }
+  }
+}

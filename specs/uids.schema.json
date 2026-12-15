@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "uids.schema.json",
+  "title": "UidTable",
+  "description": ".vento/uids.json：UID ↔ path 映射表（docs/architecture/09-project-structure.md §4）。用数组承载，使「同一 uid 指向两个 path」「同一 path 被两个 uid 占用」在文件层面可表达、可检测。",
+  "version": 1,
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选的 Schema 自描述指针。"
+    },
+    "version": {
+      "type": "integer",
+      "description": "映射表格式版本，用于 Migration（ADR-0005 §4）。",
+      "minimum": 1
+    },
+    "entries": {
+      "type": "array",
+      "description": "UID 条目，写盘时按 uid 升序排列以保证 diff 稳定。",
+      "items": { "$ref": "#/$defs/uidEntry" }
+    }
+  },
+  "$defs": {
+    "uidEntry": {
+      "type": "object",
+      "description": "单条 UID ↔ path 映射。",
+      "additionalProperties": false,
+      "required": ["uid", "path"],
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "稳定资源 ID（8 位小写十六进制），由 crypto.getRandomValues 生成，与路径解耦。",
+          "pattern": "^[0-9a-f]{8}$"
+        },
+        "path": {
+          "type": "string",
+          "description": "项目内相对路径（POSIX 分隔符）。",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

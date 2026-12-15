@@ -46,6 +46,7 @@
 | [0011](adr/0011-android-native-render-escalation.md) | Android 渲染路线（WebView 唯一排期；Skia 评估结论） | 已生效（2026-12-15 收紧） |
 | [0012](adr/0012-distribution-channel.md) | **发行渠道与运行平台正交** | 已生效（**实施节奏由 0013 调整**） |
 | [0013](adr/0013-commercialization-interface-only.md) | **商业化能力只落通用接口，实现后置** | 已生效 |
+| [0014](adr/0014-schema-foundation.md) | **Schema 基础层：手写 JSON Schema 子集校验器 / 规范化 JSON / UID 注册表** | 已生效 |
 
 ## 文档状态标记
 
@@ -84,7 +85,8 @@ docs/
 │   ├── 0010-project-structure-convention.md
 │   ├── 0011-android-native-render-escalation.md
 │   ├── 0012-distribution-channel.md
-│   └── 0013-commercialization-interface-only.md
+│   ├── 0013-commercialization-interface-only.md
+│   └── 0014-schema-foundation.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

@@ -316,8 +316,9 @@ export default defineComponent({
 
 ## 13. 待验证项
 
-- 规范化 JSON 序列化器的具体规则（key 顺序来源、数字格式细节）。
-- UID 生成算法与冲突处理。
+- ~~规范化 JSON 序列化器的具体规则（key 顺序来源、数字格式细节）。~~ **已决议** → [ADR-0014 §2](../adr/0014-schema-foundation.md)：key 顺序取 Schema `properties` 声明顺序（额外 key 字典序排后）；整数不写成 `1.0`、不使用科学计数法、非有限数报错；解析阶段拒绝重复 key。
+- ~~UID 生成算法与冲突处理。~~ **已决议** → [ADR-0014 §3](../adr/0014-schema-foundation.md)：`crypto.getRandomValues` 生成 8 位小写十六进制、绝不从 path 派生、冲突重试；`uids.json` 用 `entries` 数组承载以便可检测双侧冲突。
+- ~~Schema → TS 类型生成工具选型（`json-schema-to-typescript`）。~~ **已决议** → [ADR-0014 §1](../adr/0014-schema-foundation.md)：不引入第三方库，`tools/gen-schema-types.ts` 自写，产物提交入库、`--check` 卡 CI。
 - `assets/imported/` 纳入版本管理的体积影响与 LFS 策略。
 - 大型项目（上千资源、上百场景）的校验性能。
-- `vento fmt` 与 `vento fix-refs` 的具体行为定义。
+- `vento fmt` 与 `vento fix-refs` 的具体行为定义（规则已由 ADR-0014 钉死，命令行为待定）。
