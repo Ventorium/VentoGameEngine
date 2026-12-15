@@ -449,3 +449,145 @@ services/
 - **国内聚合 H5 SDK（U8SDK / Miracle / qttGame / Adgo）的资质、结算与合规性**——都是第三方，必须逐一审查。
 - Android WebView + GMA SDK 注册路径的实测（`data-admob-interstitial-slot` / `data-admob-rewarded-slot` 在 WebView 内是否正常生效）。
 - Playgama Bridge 是否可作为 Web 渠道层的现成基础（需评估许可证与依赖范围）。
+
+## 9. 接口落地决议（2026-12-15）
+
+> 本节记录 P0 切片 B（`packages/platform-services` 接口层）落地时，
+> 在文档既有形状之上**必须做出的选择**，以及与上文 §3 / §4 的差异。
+> 全部决议不与任何已生效 ADR 冲突；凡与上文不一致处，以本节为准并说明理由。
+> 实现仍然推迟到 P4/P5（ADR-0013），本节只描述**类型形状**。
+
+### 9.1 文件划分
+
+`common.ts` · `capability.ts` · `errors.ts` · `account.ts` · `ads.ts` · `commerce.ts` ·
+`update.ts` · `remote-assets.ts` · `compliance.ts` · `social.ts` · `analytics.ts` ·
+`gameplay-state.ts` · `registry.ts` · `index.ts`。
+
+运行时导出**只有**两个常量表（`SERVICE_NAMES` / `SERVICE_ERROR_CODES`）与两个纯类型守卫
+（`isCapabilityAvailable` / `isServiceProvided`）。**没有任何工厂、默认实现或 mock**——
+`tests/platform-services-types.test.ts` 用「运行时导出键集合精确相等」把这条约束固化成测试。
+
+### 9.2 Capability：沿用平台层结构，值类型升级
+
+沿用 `packages/platform/src/types.ts` 的 `PlatformCapabilities` 风格（扁平 `readonly` 记录、
+每个子能力一个条目），**唯一区别**是值类型从 `boolean` 升级为判别联合 `Capability`：
+
+```ts
+type Capability =
+  | { status: 'available' }
+  | { status: 'unavailable'; reason: CapabilityUnavailableReason; detail?: string }
+  | { status: 'degraded'; reason: CapabilityUnavailableReason; fallback: string; detail?: string }
+  | { status: 'opt-in'; extension: string; detail?: string };
+```
+
+理由：平台层不需要回答「为什么不可用」；服务层必须回答（红线 14 要求明确错误码，
+红线 22 要求渠道差异**只**由 Capability 表达——业务拿不到渠道名，只能靠机器可读原因分支）。
+`isCapabilityAvailable(c)` 与平台层的 `c === true` 语义等价，不构成第二套能力模型。
+
+`CapabilityUnavailableReason` 刻意保持平台无关：`NOT_SUPPORTED` / `REQUIRES_OPT_IN` /
+`REQUIRES_ISOLATED_CONTEXT` / `REQUIRES_PLATFORM_APPROVAL` / `REQUIRES_SERVER` /
+`SERVICE_NOT_PROVIDED` / `ENVIRONMENT_DISABLED` / `UNKNOWN`。
+
+### 9.3 能力缺失 = 方法不存在（不是"方法存在但报错"）
+
+每个服务的 `caps` 声明为不可用的子能力，其对应方法**在类型上是可选方法**（`showRewarded?()`）。
+未做能力检查就调用是**类型错误**，因此调用方不可能「不小心用了一个假装可用的空实现」。
+整个服务未提供则由 `registry.ts` 的 `ServiceRef<T>`（`provided: false` 时**没有 `service` 字段**）表达。
+
+`ServiceCapabilities`（组合能力，静态事实）与 `ServiceRef`（本次实例是否注入，装配事实）
+是两个不同问题，刻意分开：组合声明支持横幅但当前构建没注入适配器时，
+`ServiceRef` 给出 `SERVICE_NOT_PROVIDED`，而不是谎报能力。
+
+### 9.4 ads：与 §3.2 的差异
+
+1. **`AdResult` 改为四态判别联合，移除 `rewarded: boolean`。**
+   §3.2 的 `AdResult { outcome; rewarded: boolean }` 会在四态之上重新引入一个布尔出口，
+   让 `dismissed` 与 `not_shown` 再次变得无法区分（红线 18）。改为：
+
+   ```ts
+   type AdResult =
+     | { outcome: 'viewed';     placementId; reward: AdRewardGrant }
+     | { outcome: 'dismissed';  placementId }
+     | { outcome: 'not_shown';  placementId; reason: AdNotShownReason }
+     | { outcome: 'error';      placementId; error: ServiceError };
+   ```
+
+   「是否发放奖励」只在 `viewed` 上存在（`reward: AdRewardGrant`），其余三态**没有**该字段。
+2. **`not_shown` 必须带 `reason`**：`no-fill` / `not-ready` / `frequency-capped` /
+   `startup-blocked` / `placement-disabled` / `confirm-declined` / `unknown`。
+   **仍不走错误通道**（§4 末尾的结论不变）。
+3. **展示方法返回 `Promise<AdResult>` 而非 `ServiceResult`**：`error` 已是四态之一，
+   再包一层会让「没展示」与「出错」混淆。实现仍**不得 throw**，
+   能力不可用一律表达为 `{ outcome: 'error', error: { code: 'CAPABILITY_UNAVAILABLE' } }`。
+4. **移除 `preroll` 能力。** §3.2 的 `caps.preroll` 没有任何对应方法，
+   保留它等于声明一个无法调用的能力（红线 14）。开场广告用 `interstitial` 点位 + `trigger` 表达。
+5. **奖励可信度用 `AdRewardGrant` 三态表达**（红线 19）：
+   `client-only`（不得用于高价值奖励）/ `server-required`（客户端只拿到 `token`，
+   必须业务服务端校验）/ `server-verified`（凭 `receipt` 发放，当前已核验渠道均不可用）。
+6. **奖励确认弹窗**保持控制反转：`RewardConfirmUi` 返回 `'confirmed' | 'declined'`（不用 boolean），
+   拒绝时实现必须返回 `not_shown` + `confirm-declined`，**不得**展示广告。
+7. **点位声明形状**落到 `AdPlacementDeclaration`（`id` / `type` / `trigger` / `reward` / `frequencyCap`），
+   服务暴露 `listPlacements()`——这是「禁止随手 `show()`」的数据依据。
+   频次上限**只声明不执行**，风控是 P4/P5。
+
+### 9.5 compliance：与 §3.6 的差异
+
+1. `hasConsent` 由同步 `boolean` 改为 `Promise<ServiceResult<ConsentState>>`：
+   能力不可用必须走错误码，不能悄悄返回 `false`（红线 14）。
+2. `ComplianceStatus` 的每个字段都是**平台/服务端原样状态**（`unknown` / `not-required` /
+   `pending` / `passed` / `restricted`）加 `source`，并保留 `raw` 原始负载。
+   接口**没有** `isMinor()` / `canPay()` / `isOvertime()` 之类判定方法（红线 13）；
+   `unknown` 明确**不等于**「通过」。
+3. `commerce` 同样**没有** `canPay()`——客户端不判定可付费。
+
+### 9.6 social：与 §3.7 的差异
+
+`caps.friends` 拆成两个能力：
+
+- `relationshipChainInMainContext`：主域是否可读。必须隔离时为
+  `unavailable` + `REQUIRES_ISOLATED_CONTEXT`；
+- `relationshipChainInIsolatedContext`：是否可在隔离上下文处理。
+
+**`SocialService` 不提供任何主域关系链读取方法**（没有 `getFriends()`）——
+主域读不到就不能给一个假装能读到的方法。隔离上下文的产物是平台原生画布叠加层，
+不走引擎 RenderGraph，属于显式 opt-in 的扩展能力。
+
+### 9.7 analytics / gameplay-state：保持 `void`（有意偏离「方法返回 Promise」）
+
+§3.8 / §3.9 明确这两类调用是 fire-and-forget、**必须幂等且不抛错**、
+**失败不得影响游戏逻辑**。返回 `Promise` 会引入背压，返回错误码则暗示业务应当处理——
+两者都与文档语义冲突。因此方法保持同步 `void`，并在源码注释里写明这是有意为之。
+
+`analytics` 用**两个方法 + 两个类型**区分两类上报（§3.8 要求）：
+`track(BusinessAnalyticsEvent)` 是业务埋点，`reportRequired(RequiredAnalyticsEvent)`
+是渠道/平台强制要求的上报——业务不得决定是否上报。`ErrorReport` 结构与
+`EngineError` 对齐（`code` / `details` / `hint`），可直接传入 `EngineError` 实例。
+
+`gameplay-state` 独立成服务，**`AdsService` 里没有任何生命周期方法**（红线 20）。
+本切片**不在**主循环 / 场景切换 / 生命周期插入任何调用点（红线 24）。
+
+### 9.8 update / remote-assets
+
+- `update`：`UpdateStrategy` 只有 `immediate` / `flexible`，**没有热更档位**；
+  `apply` 返回 `restart-required` / `scheduled` 判别联合，由业务决定何时重启。
+- `remote-assets`：补齐 §3.5 只写了文字的形状——`PackManifest`（`engineVersion` /
+  `assetVersion` / 每文件 `checksum`）、`PackResult`（只有校验通过并完成原子替换才 `ready`）、
+  `PackPresence`、`StorageBudget`；`resume` 与 `atomicReplace` 作为**能力**表达，
+  不支持断点续传时中断必须整体重来且不留半成品。
+
+### 9.9 错误码：§4 的补充
+
+在 §4 表格之外补齐接口形状必须表达的几种情形（全部与 §4 不冲突）：
+`SERVICE_NOT_PROVIDED`、`INVALID_ARGUMENT`、`USER_CANCELLED`、`PLATFORM_REJECTED`、
+`NETWORK_FAILED`、`SERVER_VERIFICATION_REQUIRED`、`PLATFORM_ERROR`（平台原始错误透传，
+原始码在 `platformCode` / `platformMessage`）、`INTERNAL`、`PACK_VERSION_MISMATCH`。
+
+`ServiceError` 结构与 `EngineError` 对齐（`code` / `details` / `hint`），
+但**是纯数据而非 Error 实例**——本包不依赖 Runtime Core，也不提供构造与抛出逻辑。
+服务方法统一返回 `ServiceResult<T>` 判别联合，**不 throw** 表示预期内失败。
+
+### 9.10 待调度方决定的架构事项
+
+`docs/architecture/02-platform-adapter.md` §3 声明 `PlatformCapabilities.services: ServiceCapabilities`，
+但 `packages/platform/src/types.ts` 目前**没有** `services` 字段。本切片按要求未修改
+`packages/platform`；该字段的接入属于平台适配层切片，需由调度方安排。

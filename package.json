@@ -14,8 +14,10 @@
     "test:ts": "bun test",
     "test:rust": "cargo test --workspace",
     "bench": "bun run tools/bench-wasm-math.ts",
+    "gen:schema-types": "bun run tools/gen-schema-types.ts",
+    "check:schema-types": "bun run tools/gen-schema-types.ts --check",
     "example:headless": "bun run examples/headless-basic/main.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/platform/tsconfig.json --noEmit && tsc -p packages/scene/tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/wasm/runtime/tsconfig.json --noEmit && tsc -p packages/wasm/math/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/platform/tsconfig.json --noEmit && tsc -p packages/scene/tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/wasm/runtime/tsconfig.json --noEmit && tsc -p packages/wasm/math/tsconfig.json --noEmit && tsc -p packages/agent-sdk/tsconfig.json --noEmit && tsc -p packages/platform-services/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/bun": "^1.2.4",

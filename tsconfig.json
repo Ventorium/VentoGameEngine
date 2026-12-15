@@ -9,7 +9,9 @@
       "@ventogame/scene": ["./packages/scene/src/index.ts"],
       "@ventogame/engine": ["./packages/engine/src/index.ts"],
       "@ventogame/wasm-runtime": ["./packages/wasm/runtime/src/index.ts"],
-      "@ventogame/wasm-math": ["./packages/wasm/math/src/index.ts"]
+      "@ventogame/wasm-math": ["./packages/wasm/math/src/index.ts"],
+      "@ventogame/agent-sdk": ["./packages/agent-sdk/src/index.ts"],
+      "@ventogame/platform-services": ["./packages/platform-services/src/index.ts"]
     }
   },
   "include": ["tools/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"]
