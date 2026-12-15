@@ -178,11 +178,13 @@ export interface PlatformCapabilities {
   maxConcurrentVoices: number;
   accurateGpuMemory: boolean;          // 几乎所有平台都为 false
   accurateProcessMemory: boolean;
-
-  // ── 平台服务（详细定义见 08-platform-services.md） ──
-  services: ServiceCapabilities;       // account / ads / commerce / update / remote-assets / compliance / social
 }
 ```
+
+> **服务能力不在 `PlatformCapabilities` 里。** 账号 / 广告 / 支付 / 更新 / 合规等商业化能力按**发行渠道**适配（ADR-0012），
+> 由 `packages/platform-services` 的 `ServiceCapabilities` 表达，描述的是「当前 Platform + Channel 组合」。
+> Platform Adapter 只负责运行时基础设施，**不得依赖 Platform Services**（AGENTS.md 红线 2，依赖方向单向向下）。
+> 本节早期版本把 `services: ServiceCapabilities` 写进 `PlatformCapabilities`，与该约束冲突，已于 2026-12-15 移除。
 
 规则：
 

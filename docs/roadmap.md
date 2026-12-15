@@ -6,7 +6,7 @@
 
 **引擎是本，商业化是末。**
 
-P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 / 环境）。商业化能力（广告、账号、支付、渠道）**只落 TypeScript 接口 + Capability 类型 + 统一错误码，不落任何实现**；`mock` 渠道、AdState、奖励风控、`gameplay-state` 推迟到 P4/P5。见 [ADR-0013](adr/0013-commercialization-interface-only.md)。
+P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 / 环境）。商业化能力（广告、账号、支付、渠道）**只落 TypeScript 接口 + Capability 类型 + 统一错误码，不落任何实现**；`mock` 渠道、AdState、奖励风控的**实现**与 `gameplay-state` 的**主循环调用点**推迟到 P4/P5（`GameplayStateService` 接口本身属于 P0–P3 的接口层，见 ADR-0013 §1）。见 [ADR-0013](adr/0013-commercialization-interface-only.md)。
 
 理由：接口设计便宜且不可逆（被业务依赖后改动成本指数上升），实现可以随时补；反之先实现再抽象会让每个渠道长成不同形状。而主循环的商业化钩子位置取决于主循环最终形态——主循环未写就先插桩，是把未验证的假设固化进核心。
 
@@ -31,12 +31,12 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **Platform 抽象**（接口 + headless 实现：虚拟时钟、内存文件、帧调度）
 - [x] **Scene / Entity / Component**（稳定 ID、组件 Schema、脏标记、生命周期、Transform SoA）
 - [x] **Engine**（GameLoop 固定步进 + 可变渲染步进 + 最大帧间隔钳制 + 暂停恢复 + 帧率统计；SceneManager）
-- [ ] Project Schema（`specs/`，JSON Schema 为单一事实来源）
-- [ ] Schema → TS 类型生成脚本
-- [ ] **项目结构约定落地**：`vento init` 生成强制目录、规范化 JSON 序列化器、UID ↔ path 映射（[ADR-0010](adr/0010-project-structure-convention.md)）
+- [x] Project Schema（`specs/` 8 份 JSON Schema，draft 2020-12；见 [ADR-0014](adr/0014-schema-foundation.md)）
+- [x] Schema → TS 类型生成脚本（`tools/gen-schema-types.ts`，零依赖，`--check` 卡 CI）
+- [ ] **项目结构约定落地**：`vento init` 生成强制目录（待 Project API）；规范化 JSON 序列化器与 UID ↔ path 映射**已完成**（[ADR-0010](adr/0010-project-structure-convention.md)、[ADR-0014](adr/0014-schema-foundation.md)）
 - [ ] Project API（`packages/agent-sdk`）
 - [ ] Project Validator（含 UID/path 一致性、脚本平台 API 静态检查）
-- [ ] **Platform Services 接口定义**（仅 TypeScript 类型 + Capability 类型 + 统一错误码，**无实现**）
+- [x] **Platform Services 接口定义**（`packages/platform-services`：仅 TypeScript 类型 + Capability 类型 + 统一错误码，**无实现**；见 [ADR-0013](adr/0013-commercialization-interface-only.md)）
 - [ ] CLI（`vento init` / `inspect` / `validate` / `get-schema` / `fmt` / `fix-refs`）
 - [ ] MCP 基础服务（project.* / scene.* / entity.* / component.*）
 
@@ -206,6 +206,9 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 | Ad Placement API 细节 | 官方文档自身存在参数名不一致（`preloadAdBreaks` vs `preloadAds`）；完整 `type` 取值需复核 |
 
 ## 已完成
+
+- [x] **P0 切片 A — Schema 基础层**（[ADR-0014](adr/0014-schema-foundation.md)）：`specs/` 8 份 Schema、手写 JSON Schema 子集校验器（不支持关键字即报错）、规范化 JSON 序列化器 + 手写严格解析器（重复 key / 行列号）、UID 注册表、Schema → TS 类型生成（`bun run gen:schema-types` / `check:schema-types`）
+- [x] **P0 切片 B — Platform Services 接口层**：`packages/platform-services` 14 个类型文件，运行时导出仅常量表 + 2 个纯类型守卫；广告四态、Capability 如实表达缺失、无任何渠道名与实现
 
 - [x] 需求文档 v0.1.0 审视（[review/2026-12-14-solution-review.md](review/2026-12-14-solution-review.md)）
 - [x] 第二轮方案审视（[review/2026-12-15-solution-review-2.md](review/2026-12-15-solution-review-2.md)）
