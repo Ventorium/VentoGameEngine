@@ -7,5 +7,7 @@
 export { canonicalStringify, CanonicalError, formatJson, isCanonical } from './canonical';
 export type { CanonicalErrorCode, CanonicalErrorOptions, CanonicalOptions, FormatJsonResult } from './canonical';
 
+export { cloneJsonValue } from './clone';
+
 export { parseJsonStrict } from './parse';
 export type { JsonParseIssue, JsonParseIssueCode, JsonParseResult } from './parse';

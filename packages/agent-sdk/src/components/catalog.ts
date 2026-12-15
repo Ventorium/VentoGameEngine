@@ -14,7 +14,6 @@ import { compileSchema, type CompiledSchema } from '../schema/compile';
 import { joinPointer } from '../schema/pointer';
 import { isSchemaError, type JsonSchemaNode } from '../schema/types';
 import {
-  cloneJsonValue,
   deriveComponentSchema,
   describeNonObjectRoot,
   describeValue,
@@ -29,6 +28,7 @@ import {
   type ComponentSource,
   type ValidateInstanceOptions,
 } from './types';
+import { cloneJsonValue } from '../json/clone';
 
 export interface CreateComponentCatalogOptions {
   /**

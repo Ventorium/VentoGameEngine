@@ -19,6 +19,8 @@ export type ProjectErrorCode =
   | 'ASSET_NOT_FOUND'
   /** 实体不存在 */
   | 'ENTITY_NOT_FOUND'
+  /** 场景不存在（按场景 id 定位不到场景文件） */
+  | 'SCENE_NOT_FOUND'
   /** 组件类型未注册 */
   | 'COMPONENT_NOT_FOUND'
   /** ID 重复 */
@@ -44,6 +46,7 @@ export const PROJECT_ERROR_CODES: readonly ProjectErrorCode[] = [
   'INTERNAL_ERROR',
   'IO_ERROR',
   'SCHEMA_VIOLATION',
+  'SCENE_NOT_FOUND',
   'VALIDATION_FAILED',
   'VERSION_MISMATCH',
 ];

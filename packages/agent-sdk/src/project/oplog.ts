@@ -21,7 +21,21 @@ import type { ProjectStateDigest } from './digest';
 import { projectError, type ProjectError } from './errors';
 import { OPERATION_LOG_PATH, OPERATION_SNAPSHOT_DIRECTORY } from './layout';
 
-export type OperationKind = 'init' | 'format' | 'fix-refs' | 'rollback' | 'transaction';
+export type OperationKind =
+  | 'init'
+  | 'format'
+  | 'fix-refs'
+  | 'rollback'
+  /** 未分类的通用事务（兜底；具体操作应优先用下面的细分 kind） */
+  | 'transaction'
+  | 'scene.create'
+  | 'scene.update'
+  | 'entity.add'
+  | 'entity.remove'
+  | 'entity.update'
+  | 'component.add'
+  | 'component.update'
+  | 'component.remove';
 
 export interface OperationSnapshotFile {
   readonly path: string;

@@ -17,7 +17,6 @@ export { loadComponentCatalog } from './load';
 export type { LoadComponentCatalogOptions } from './load';
 
 export {
-  cloneJsonValue,
   deriveComponentSchema,
   describeValue,
   isComponentDefinition,

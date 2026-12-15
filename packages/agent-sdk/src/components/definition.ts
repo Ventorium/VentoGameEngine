@@ -61,23 +61,6 @@ export function describeNonObjectRoot(node: JsonSchemaNode): string | undefined 
   return names.includes('object') ? undefined : names.join(' | ');
 }
 
-/**
- * 深拷贝 JSON 值（默认值补齐时用，避免多个实例共享同一个可变默认值对象）。
- * 非 JSON 值（函数等）原样返回。
- */
-export function cloneJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item));
-  }
-  if (isPlainObject(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
-      out[key] = cloneJsonValue(item);
-    }
-    return out;
-  }
-  return value;
-}
 
 /**
  * 派生可校验 Schema：深拷贝声明的 `schema`，并对所有对象节点注入
