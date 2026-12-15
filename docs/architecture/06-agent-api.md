@@ -101,6 +101,28 @@ export interface ProjectApi {
 - `OperationLog` 追加写入，支持按 `operationId` 回滚。
 - 校验失败时**不产生任何磁盘写入**。
 
+#### 2.1.1 落地细节（P0 切片 C1，`packages/agent-sdk/src/project/`）
+
+- **多文件提交**：先把每个待写文件写成同目录临时文件 `<path>.vento-tmp-<operationId>`，再依次 `rename`，
+  最后执行删除；任一步失败即整体撤销（恢复 before 原文 / 删除新建文件 / 清理临时文件 / 删除本次新建的空目录）。
+  残留风险：进程在 rename 序列中途崩溃会留下部分替换的中间态（POSIX 无跨文件原子事务）；
+  提交顺序固定为「快照 → 数据文件 → 日志索引 → 裁剪删除」以便事后恢复，本切片不实现崩溃重放。
+- **操作日志落盘形态**（全部在 `.vento/` 下，经 `canonicalStringify` 写出）：
+  - `.vento/oplog.json`：索引 `{ version, entries: [{ operationId, seq, kind, createdAt, changedFiles,
+    before, after, snapshot, snapshotBytes, rollbackOf? }] }`；
+  - `.vento/oplog/<operationId>.json`：快照，改动文件的 **before / after 原文** + 本次新建的目录，
+    `rollback` 据此逐字节恢复（不重新序列化、不重新校验）。
+- **版本管理**：`.vento/uids.json` 纳入版本管理；**操作日志不纳入**（含完整前后原文、体积大、每次操作都变、
+  属机器本地状态，纳入会污染 diff）。`init` 因此生成 `.vento/.gitignore`（`oplog.json` / `oplog/`）。
+- **裁剪策略**：默认最多 32 条操作、快照总量 8 MiB（`Project.open({ operationLogLimits })` 可调），
+  超出时丢弃**最旧**的操作（索引条目与快照文件一并删除），永远保留最新一条；
+  被裁剪的 `operationId` 调用 `rollback` 返回 `VALIDATION_FAILED` 并给出提示，不静默失败。
+- **无变化的操作**（例如对已规范化项目执行 `format`）不写任何字节，返回 `ok: true` 且 `operationId === ''`。
+- **错误结构**：`{ code, path, pointer, message, hint? }` —— `path` 是项目内相对 POSIX 文件路径、
+  `pointer` 是 RFC 6901 JSON Pointer，二者**同时存在**（不适用时为空串），且**不含宿主绝对路径**。
+- **JSON 解析失败**（语法错误 / 重复 key / 数值越界）统一映射为 `SCHEMA_VIOLATION`，
+  message 带 `行:列`，`pointer` 指向出错位置。
+
 ### 2.2 统一错误码
 
 | 错误码 | 含义 |
@@ -131,6 +153,10 @@ export interface ProjectApi {
   ]
 }
 ```
+
+> 上例的 `path` 是 JSON Pointer。落地实现（切片 C1）把两者**拆成并存的字段**：
+> `path` = 项目内相对 POSIX 文件路径，`pointer` = 数据内 JSON Pointer，详见 §2.1.1。
+> 这套错误码是 Project API 专用的，**不等于** `@ventogame/core` 的 `EngineErrorCode`，agent-sdk 不得依赖 Runtime 包。
 
 ## 3. MCP 工具
 
