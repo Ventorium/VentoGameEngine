@@ -1,7 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.5.0 ｜ 更新日期：2026-12-15
+> 文档版本：0.15.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
+> 当前进度：**P0 已收口；P1 进行中（G2a 契约已通过第六轮验收；下一步 G2b WebGL2 资源与管线，先落实 6 项 G2b 前置 P1）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -20,7 +21,7 @@
 | 7 | [`architecture/05-entity-component.md`](architecture/05-entity-component.md) | Scene Graph + Component 存储模型 |
 | 8 | [`architecture/04-asset-lifecycle.md`](architecture/04-asset-lifecycle.md) | 资源生命周期、内存预算、GPU 资源管理 |
 | 9 | [`architecture/09-project-structure.md`](architecture/09-project-structure.md) | **统一项目结构约定（借鉴 Godot）** |
-| 10 | [`architecture/06-agent-api.md`](architecture/06-agent-api.md) | Agent SDK：统一 Project API、CLI、MCP |
+| 10 | [`architecture/06-agent-api.md`](architecture/06-agent-api.md) | Agent SDK：统一 Project API、CLI；MCP 推迟至 CLI 稳定之后 |
 | 11 | [`architecture/03-wasm-boundary.md`](architecture/03-wasm-boundary.md) | TS ↔ WASM 边界、批量缓冲区、C ABI |
 | 12 | [`architecture/08-platform-services.md`](architecture/08-platform-services.md) | 平台服务（**当前只落接口，实现推迟至 P4/P5**） |
 | 13 | [`platform/`](platform/) | 各平台约束与核验记录 |
@@ -43,10 +44,14 @@
 | [0008](adr/0008-wgsl-single-source.md) | WGSL 单一来源 + 构建期转译 | 已生效 |
 | [0009](adr/0009-platform-services-layer.md) | 平台能力分层 + 平台服务 | 已生效（**被 0012 修正**） |
 | [0010](adr/0010-project-structure-convention.md) | 统一项目结构约定 | 已生效 |
-| [0011](adr/0011-android-native-render-escalation.md) | Android 渲染路线（WebView 唯一排期；Skia 评估结论） | 已生效（2026-12-15 收紧） |
+| [0011](adr/0011-android-native-render-escalation.md) | Android 渲染路线（WebView 唯一排期；Skia 评估结论） | 已生效（2026-12-15 收紧；RenderGraph 边界由 0015 澄清） |
 | [0012](adr/0012-distribution-channel.md) | **发行渠道与运行平台正交** | 已生效（**实施节奏由 0013 调整**） |
 | [0013](adr/0013-commercialization-interface-only.md) | **商业化能力只落通用接口，实现后置** | 已生效 |
 | [0014](adr/0014-schema-foundation.md) | **Schema 基础层：手写 JSON Schema 子集校验器 / 规范化 JSON / UID 注册表** | 已生效 |
+| [0015](adr/0015-rendergraph-serialization-boundary.md) | **RenderGraph 序列化边界：命令流可序列化，Pass 编排属引擎控制逻辑** | 已生效（2026-12-15） |
+| [0016](adr/0016-shader-stage-variants.md) | **Shaders 阶段化：每阶段一个 ShaderHandle，GLSL 变体携带 binding meta** | 已生效（2026-12-15） |
+| [0017](adr/0017-frame-lifecycle-and-target-liveness.md) | **帧生命周期：beginFrame / submit / present / abortFrame；RenderTarget 存活查询** | 已生效（2026-12-15） |
+| [0018](adr/0018-rendertarget-color-texture-export.md) | **RenderTarget 颜色纹理出口：跨 Pass 采样与所有权契约** | 已生效（2026-12-15） |
 
 ## 文档状态标记
 
@@ -86,7 +91,11 @@ docs/
 │   ├── 0011-android-native-render-escalation.md
 │   ├── 0012-distribution-channel.md
 │   ├── 0013-commercialization-interface-only.md
-│   └── 0014-schema-foundation.md
+│   ├── 0014-schema-foundation.md
+│   ├── 0015-rendergraph-serialization-boundary.md
+│   ├── 0016-shader-stage-variants.md
+│   ├── 0017-frame-lifecycle-and-target-liveness.md
+│   └── 0018-rendertarget-color-texture-export.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

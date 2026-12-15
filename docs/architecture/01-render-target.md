@@ -1,7 +1,7 @@
 # 01 — 渲染目标抽象（RenderTarget）
 
 > 状态：已生效 ｜ 更新日期：2026-12-15
-> 对应决策：[ADR-0001](../adr/0001-rendertarget-as-core-abstraction.md)、[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)
+> 对应决策：[ADR-0001](../adr/0001-rendertarget-as-core-abstraction.md)、[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)、[ADR-0017](../adr/0017-frame-lifecycle-and-target-liveness.md)、[ADR-0018](../adr/0018-rendertarget-color-texture-export.md)
 > 关联：[07-graphics-abstraction.md](07-graphics-abstraction.md)（统一 Renderer API 与多后端）
 
 ## 1. 核心命题
@@ -81,6 +81,12 @@ export interface RenderTarget {
   /** 是否为屏幕目标（默认帧缓冲）。仅用于调试与截图路径判断。 */
   readonly isScreen: boolean;
 
+  /** 是否已销毁；destroy() 幂等，销毁后 estimatedBytes 为 0、resize() 抛 INVALID_STATE。 */
+  readonly destroyed: boolean;
+
+  /** 颜色附件纹理句柄；屏幕目标 / MSAA(sampleCount>1) 为 null。句柄归 RenderTarget 所有，resize 保持稳定，destroy 后失效。 */
+  readonly colorTexture: TextureHandle | null;
+
   /** 估算的 GPU 内存占用（字节）。用于 Memory Budget。 */
   readonly estimatedBytes: number;
 
@@ -102,10 +108,11 @@ export interface RenderTarget {
 
 ### 3.2 关键约束
 
-- `ScreenRenderTarget` **全局唯一**，由 Platform Adapter 在初始化时创建一次并缓存（微信小游戏 `wx.createCanvas()` 首次调用才返回上屏画布，见 [platform/wechat-minigame.md](../platform/wechat-minigame.md)）。
-- `TextureRenderTarget` 的 Color Texture 由 GPU Resource Manager 追踪，**必须显式 `destroy()`**，不依赖 GC。
+- `ScreenRenderTarget` **全局唯一**：平台适配层初始化图形设备时创建一次并缓存，`GraphicsDevice.getScreenRenderTarget()` 返回该唯一实例（微信小游戏 `wx.createCanvas()` 首次调用才返回上屏画布，见 [platform/wechat-minigame.md](../platform/wechat-minigame.md)）。
+- `TextureRenderTarget` 的颜色附件由所属 RenderTarget 持有并随 `destroy()` 释放（**不得**单独 `device.destroy` 附件句柄），不依赖 GC；`destroy()` 幂等，销毁后 `destroyed === true`、`estimatedBytes === 0`、`resize()` 抛 `INVALID_STATE`。GPU Resource Manager 只做预算归类。
 - 所有 RenderTarget 的 `estimatedBytes` 纳入 Memory Budget 的 `textures` 分类（见 [04](04-asset-lifecycle.md)）。
 - resize 必须重建底层 FBO/Texture 附件，且旧 GPU 资源必须立即释放。
+- `colorTexture` 可在 `BindGroup` texture entry 与 `writeTexture` 中使用；**不得**用 `device.destroy(handle)` 单独销毁（`INVALID_ARGUMENT`），必须销毁所属 RenderTarget；`resize()` 后句柄 id 保持不变（底层存储可重建），`destroy()` 后句柄返回 `NOT_FOUND`。目标颜色纹理内存按 `RenderTarget.estimatedBytes` 计入预算，不计入显式资源 `resourcesLive`（[ADR-0018](../adr/0018-rendertarget-color-texture-export.md)）。
 
 ## 4. RenderGraph：把 RenderTarget 串成管线
 
@@ -127,22 +134,48 @@ Pass 5  UIPass            → ScreenRenderTarget（UI 不受世界光照影响�
 ```ts
 export interface RenderPass {
   readonly name: string;
+  /** 被降级的能力名（事件用）；缺省等于 Pass 名 */
+  readonly feature?: string;
   /** 本 Pass 写入的目标 */
   readonly target: RenderTarget | readonly RenderTarget[];
   /** 本 Pass 采样的输入（用于依赖推导与生命周期管理） */
   readonly inputs: readonly RenderTarget[];
   /** 是否在本帧执行（可用于按需跳过） */
-  enabled: boolean;
+  enabled?: boolean;              // 缺省 true
+  /** L1+ Pass 声明最低 Feature Level，必须提供 fallback 链直到 L0 */
+  readonly minFeatureLevel?: FeatureLevel;
+  /** 单项 Capability 要求；有条件 Pass 必须提供严格更弱的 fallback */
+  readonly requires?: Partial<GraphicsCapabilities>;
+  readonly clearColor?: readonly [number, number, number, number];
+  readonly clearDepth?: number;
+  readonly clearStencil?: number;
+  readonly fallback?: RenderPass;
   execute(ctx: RenderContext): void;
 }
 ```
 
+**降级契约**：`minFeatureLevel > 0` 或 `requires` 非空的 Pass 必须提供 `fallback`；fallback 必须严格弱于当前 Pass
+（Feature Level 不更高、不得新增能力要求、数值/数组要求不得提高），链最终落到**无条件 Pass**（`minFeatureLevel = 0` 且无 `requires`）。
+结构在 `RenderGraph.addPass()` 校验。执行时同时按设备 `featureLevel` 与**单项 `caps`** 选择实现（不使用 level 数字替代单项能力）；
+降级必须上报 `GRAPHICS_FEATURE_DEGRADED`，事件含 `missingCapabilities`（主 Pass 未满足的 `featureLevel:N` / 能力 key / `key>=N` / `key:value`）。
+未显式传入 `events` 时，RenderGraph 把事件发到 `device.events`。
+
+> 实现状态（2026-12-15）：已落地 RenderTarget 接口 / 描述符 / 显存估算 / Null 实现 / `destroyed` 存活查询 / `colorTexture` 颜色纹理出口，RenderGraph 的依赖拓扑排序、disabled 跳过、
+> 单项 Capability 降级链、clear 透传、无显式 events 时发到 `device.events`，独立 `TransientTargetPool`，以及 Null 状态机补齐。
+> 命令流目标已改用 `RenderTargetId`（[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)），RenderTargetId / 资源句柄进程内全局唯一。
+> `TransientTargetPool` 已直接读取 `RenderTarget.destroyed`（不再使用 estimatedBytes 鸭子类型）。
+> **尚未完成**：TransientTargetPool 与 RenderGraph / 设备帧的集成、RenderGraph 与 Engine 主循环集成。
+
 RenderGraph 的职责：
 
 - 依赖拓扑排序，确定 Pass 执行顺序。
-- 管理中间 RenderTarget 的创建与**帧内复用 / 帧后释放**（Transient 资源）。
+- 管理中间 RenderTarget 的创建与**帧内复用 / 帧后释放**（Transient 资源；`TransientTargetPool` 已独立实现，集成待完成）。
 - 按需跳过未启用的 Pass —— 回合制等待输入时可以只跑 UI Pass。
 - 统计每个 Pass 的耗时，供 Profiler 与 Quality Controller 使用。
+
+> **编排 vs 命令流（ADR-0015）**：上面的 `RenderPass`（含 `execute`）是 RenderGraph 编排层的 TS 控制逻辑，不要求可序列化；
+> 真正必须可序列化的是 `FrameEncoder` / `PassEncoder` 发出的命令流，其中 `PassDesc.targets` 必须用 `RenderTargetId` 引用（已实现）。
+> Multi-Pass 采样：Pass 的 `inputs` 仍用 RenderTarget 表达依赖；实现可通过 `input.colorTexture` 取得可绑定的纹理句柄（ADR-0018），RenderGraph 不自动隐式绑定。
 
 ## 5. 混合渲染的落位
 
@@ -151,7 +184,7 @@ RenderGraph 的职责：
 | 内容类型 | 实现方式 | 写入目标 |
 |---|---|---|
 | Sprite（角色/建筑/道具/图标） | Sprite Batch，纹理来自 Asset | World Pass → SceneRT |
-| Shader（天空/光照/水面/地面） | 全屏或网格 + GLSL | World Pass / Light Pass |
+| Shader（天空/光照/水面/地面） | 全屏或网格 + 着色器（WGSL 源，构建期转译 GLSL ES 3.00 变体） | World Pass / Light Pass |
 | Particle（雨雪/灰尘/火花） | 实例化批次 | World Pass（受环境驱动） |
 | Procedural Mesh（动态地形） | 运行时生成 Vertex Buffer | World Pass |
 | 3D Mesh（建筑/人物/环境） | glTF + PBR | World Pass |

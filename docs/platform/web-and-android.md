@@ -1,6 +1,6 @@
 # H5 / PC Web / Android WebView 平台约束
 
-> 状态：部分已核验 ｜ 更新日期：2026-12-15
+> 状态：部分已核验 ｜ 更新日期：2026-12-16
 > ⚠️ 标注"待核验 / 待实测"的条目需实测确认。
 > 相关决策：[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0011](../adr/0011-android-native-render-escalation.md)
 
@@ -94,8 +94,8 @@ Kotlin 负责：应用生命周期、全屏、屏幕方向、原生文件访问�
 见 [ADR-0011](../adr/0011-android-native-render-escalation.md)：
 
 - 触发条件：WebView 路径实测帧时间不达标 + 已排除引擎侧与 WebView 配置因素 + 接受原生工具链成本。
-- 方案：JS 侧逻辑 + RenderGraph → **批量字节流** → Native **wgpu**（Vulkan 优先 → GLES 3.x 降级）。
-- **架构上现在就必须留的口子**：Renderer API 命令式、可序列化、无回调。
+- 方案：JS 侧逻辑 + RenderGraph 构建 → **可序列化命令流（批量字节流）** → Native **wgpu**（Vulkan 优先 → GLES 3.x 降级）；Pass 编排留在 JS 侧（ADR-0015）。
+- **架构上现在就必须留的口子**：Renderer API 命令式、可序列化、无回调；命令流中的资源与 RenderTarget 用句柄 / ID 引用。
 - **Skia 不作为引擎渲染后端**（定位不匹配 / 体积与轻量冲突 / 官方承认驱动 bug / 不解决真瓶颈）；只可能作为文字与矢量光栅化源，且需单独评估体积。
 
 ### 待实测清单
@@ -116,6 +116,21 @@ Kotlin 负责：应用生命周期、全屏、屏幕方向、原生文件访问�
 - 三端的屏幕尺寸、DPR、安全区差异大 → `ScreenInfo` 统一抽象，UI 布局必须自适应。
 - 三端输入方式不同（鼠标键盘 / 触摸）→ 输入抽象为 Pointer 语义，不暴露设备细节。
 - **Web 端没有平台级账号 / 支付 / 广告**，这些能力必须自建或显式声明为不可用（[ADR-0009](../adr/0009-platform-services-layer.md)）。
+
+### WebGL2 验证证据等级（2026-12-15 初版；2026-12-16 limits/stride）
+
+1. **Null 逻辑测试**：只证明命令流 / 状态机契约，不证明真实 GPU 行为；
+2. **单测 fake GL**：只证明 WebGL2 后端的调用序列；
+3. **本机 headless Chromium WebGL2**：可证明真实浏览器路径可用；GPU 驱动证据仅限使用宿主 GPU 的任务（SwiftShader 只证明软件语义），CI 模拟**不等于真机**；
+4. **目标真机 / Android WebView / iOS Safari / 微信小游戏真机**：最终验收。
+
+> 本机 spike 见 [tools/spikes/webgl2-smoke/README.md](../../tools/spikes/webgl2-smoke/README.md)（2026-12-15 实测：Chrome 159 headless，WebGL2 context 可用、naga 生成的 vertex/fragment GLSL 编译链接通过、clear + `readPixels` 精确通过；2026-12-16 增加可复现的 limits / caps / stride JSON 探测）。SwiftShader 只能作为软件语义证据，不能作为性能或驱动证据。
+
+#### WebGL2 已核验硬限制（2026-12-16）
+
+- vertex attribute stride 上限 **255 字节**（引擎要求 4 字节对齐后有效上限 **252**）；`MAX_VERTEX_ATTRIB_STRIDE`（0x82E5）不是 WebGL2 可查询参数，查询会产生 `INVALID_ENUM`。
+  - 来源：[Khronos WebGL 2.0 spec §Vertex Attribute Data Stride](https://registry.khronos.org/webgl/specs/latest/2.0/#VERTEX_STRIDE) 及 [WebGL Buffer Offset and Stride Requirements](https://registry.khronos.org/webgl/specs/latest/1.0/#BUFFER_OFFSET_AND_STRIDE)（stride 必须是数据类型大小的倍数）。
+  - 本机 Chrome 159 headless（ANGLE Metal 与 SwiftShader）实测：`gl.MAX_VERTEX_ATTRIB_STRIDE === undefined`；`vertexAttribPointer(0, 4, FLOAT, false, stride, 0)` 的 `stride=252` → `NO_ERROR`、`stride=255` → **`INVALID_OPERATION`**（255 虽不超过上限，但不是 4 字节数据类型的倍数）、`stride=256` → `INVALID_VALUE`；`getParameter(0x82E5)` 返回 null 并产生 `INVALID_ENUM`。因此引擎的 4 字节对齐限制与 252 有效上限是必要约束，不是保守取整。
 
 ## 5. 最低支持基线（待确认）
 

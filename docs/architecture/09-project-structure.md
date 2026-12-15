@@ -347,7 +347,7 @@ export default defineComponent({
 | `component-instance` | 已实现 | `catalog.validateInstance(type, raw, { pathPrefix })`；类型未注册 → `COMPONENT_NOT_FOUND` |
 | `scene-semantics` | 已实现 | 实体 id 场景内唯一、`parent` 存在且无环（每环只报一次）、场景 id 项目内唯一、`entry` 必须是场景文件 |
 | `bundle-budget` | 已实现（仅警告） | `includes` 文件字节数汇总；缺 `estimatedBytes` / `priority` 时**明确报「未检查」警告**，不伪造通过 |
-| `shader-wgsl-lint` | **显式跳过** | WGSL linter 属 P1（ADR-0008），本切片无着色器静态检查器 |
+| `shader-wgsl-lint` | **显式跳过** | WGSL linter 已在 `tools/shaders/lint-wgsl.ts`（构建期工具）落地；尚未接入 Project Validator（接线排后续切片） |
 | `min-feature-level` | **显式跳过** | 需要 P1 的 Capability 数据 |
 | `services-availability` | **显式跳过** | 商业化能力实现后置（ADR-0013） |
 | `services-schema` | **显式跳过** | `specs/` 目前没有 services Schema（商业化配置后置，ADR-0013）；services 文件仍做严格解析与规范化检查 |

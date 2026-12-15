@@ -1,6 +1,6 @@
 # 路线图与进度
 
-> 更新日期：2026-12-15 ｜ 当前阶段：**P0 进行中（引擎核心垂直切片）**
+> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（G2a 契约已通过第六轮独立验收；下一步 G2b WebGL2 资源与管线，先落实 drift-audit-6 的 6 项 G2b 前置 P1）**
 
 ## 优先级原则
 
@@ -16,7 +16,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 
 ## 里程碑
 
-### P0 — 基础架构与 AI 开发接口 ⬜
+### P0 — 基础架构与 AI 开发接口 ✅
 
 **目标**：AI 可以创建项目、读取项目、检查项目结构和 Schema。
 
@@ -24,9 +24,9 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 
 实现：
 
-- [ ] Monorepo（Bun workspace）✅（已完成）
-- [ ] TypeScript 基础规范（strict、路径别名、构建脚本）✅（已完成）
-- [ ] AGENTS.md ✅（已完成）
+- [x] Monorepo（Bun workspace）
+- [x] TypeScript 基础规范（strict、路径别名、构建脚本）
+- [x] AGENTS.md
 - [x] **Core**（lifecycle / scheduler / event / logger / math / time / disposable / dirty）
 - [x] **Platform 抽象**（接口 + headless 实现：虚拟时钟、内存文件、帧调度）
 - [x] **Scene / Entity / Component**（稳定 ID、组件 Schema、脏标记、生命周期、Transform SoA）
@@ -46,8 +46,8 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] `vento validate` 能发现 Schema 违规、UID/path 不一致、资源引用缺失、脚本平台 API 违规，错误信息含路径与修复提示
 - [x] `vento inspect --json` 输出机器可读的项目结构
 - [x] CLI 完成"创建场景 → 添加实体 → 添加组件 → 校验 → 回滚"闭环（端到端测试通过）；MCP 同款闭环移出 P0
-- [x] **Headless 引擎能跑完整帧循环：创建场景 → 添加实体 → 固定步进推进 → 序列化回写 → 再次加载结果一致**（`bun run example:headless` + 85 个测试全绿）
-- [x] 所有命令在无 GPU 环境可运行（`bun test` 386 passed / 0 failed）
+- [x] **Headless 引擎能跑完整帧循环：创建场景 → 添加实体 → 固定步进推进 → 序列化回写 → 再次加载结果一致**（`bun run example:headless`）
+- [x] 所有命令在无 GPU 环境可运行（`bun test` 695 passed / 0 failed，含 P1 切片与验收测试）
 
 > P0 **不碰渲染**，纯 Node/Bun 可跑通并测试。风险最低，且立刻验证核心定位。
 >
@@ -55,25 +55,51 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 >
 > **MCP 推迟（2026-12-15 决议）**：MCP Server 不纳入第一阶段。理由：CLI 与 MCP 是同一套 Project API 的两种外壳，CLI 更简单、验证成本低，先让 CLI 稳定并跑通端到端闭环，MCP 随后作为薄封装补上即可（红线 3：不得各自实现场景操作逻辑）。第一阶段以 CLI 为 Agent 的唯一交互面；MCP 的工具清单与约束保留在 [06-agent-api.md §3](architecture/06-agent-api.md#3-mcp-工具)，实施时机另定。
 
-### P1 — 最小可运行 2D Runtime ⬜
+### P1 — 最小可运行 2D Runtime 🟡
 
 实现：
 
-- [ ] Game Loop（固定逻辑步进 + 可变渲染步进 + 最大帧间隔钳制）
-- [ ] **Renderer API（后端无关）+ Capability Detection + Feature Level 推导**
+- [x] Game Loop（P0 已交付；渲染阶段随 RenderGraph 在 P1 后续切片接入）
+- [x] **Renderer API（后端无关）+ Capability Detection + Feature Level 推导**（P1 首切片，`packages/graphics`）
+- [x] **L0 绑定与命令 API**（BindGroup / Layout、`writeBuffer`、viewport / scissor；Null 实现；layout 兼容性按句柄相等）
+- [x] **L0 命令流边界**（`PassDesc.targets` 改用 `RenderTargetId`；设备 `events` 通道；clear 透传；RenderTargetId / 资源句柄进程内全局唯一；Null 状态机补齐）
+- [x] **WebGL2 前置 API / 设计**（分阶段 shader + binding meta、顶点输入布局 / step mode、`writeTexture`、帧 `submit` / `present` / `abortFrame` 语义、`RenderTarget.destroyed`；[ADR-0016](adr/0016-shader-stage-variants.md)、[ADR-0017](adr/0017-frame-lifecycle-and-target-liveness.md)）
+- [x] **RenderTarget 颜色纹理出口**（[ADR-0018](adr/0018-rendertarget-color-texture-export.md)：`colorTexture` 可绑定 BindGroup / writeTexture，目标自有句柄，resize 稳定、destroy 失效）
+- [x] **naga meta → ShaderBindingMeta 加载层**（`api/shader-meta.ts`：`loadNagaShaderMeta` / `findNagaShaderStage` / `shaderBindingMetaFromNaga`；stages[] 拆分、`sampler: null` / 空 name 归一化、严格结构校验；2026-12-16）
+- [ ] **RenderGraph inputs 归属 / 存活校验**与 target/input 重叠检测
+- [ ] **资源生命周期硬化**（已创建 BindGroup 对目标 destroy/resize 的语义、索引 offset 对齐、abort 失败诊断；`firstInstance` / `baseVertex` 的 WebGL2 仿真已定稿，待 G2c 实现）
+- [x] **G2a 契约冻结**（2026-12-16）：`device.caps = probe ∩ 已实现能力`（L0 设备不声称 L1）；limits 补齐（纹理单元 / UBO 绑定点 / UBO 大小 / 对齐 / anisotropy）；group/binding → 纹理单元 / UBO 绑定点分配策略（文档契约，G2b/G2c 实现）；baseVertex/firstInstance 仿真策略（G2c 实现）；loader 四类纹理 kind
+- [x] **WebGL2 结构化 context / fake GL / Capability & Limits 探测**（G0：DOM-free `WebGL2Context`、GL 常量、`probeWebGL2Capabilities/Limits`、`tests/fixtures/webgl2-fake-context.ts`；2026-12-16）
+- [ ] **Browser Platform Adapter 最小 canvas / context 提供**（G3）
+- [ ] **真实浏览器像素测试自动化**（spike 已通过 headless Chrome WebGL2 + 生成物 GLSL，并已固化 limits/stride 证据；收编自动化并区分 CI 模拟与真机证据）
+- [ ] **G2b WebGL2 资源与管线**（buffer / texture / sampler / shader / pipeline / bind group / FBO RenderTarget / colorTexture / resize / destroy）
+- [ ] **G2c WebGL2 draw 与状态**（PassEncoder / viewport / scissor / blend / cull / depth / draw / instancing；UBO / sampler 绑定；baseVertex / firstInstance 仿真）
+- [ ] **G2d WebGL2 帧与 context**（beginFrame / submit / present / abort、context loss/restore 语义、readPixels/screenshot 范围）
+- [ ] **G2b 前置契约修订**（drift-audit-6 P1）：BindingPlan 纹理单元按 `(stage, texture, sampler)` 分配、UBO 每阶段/总量/范围与 `UNIFORM_BLOCK_DATA_SIZE` 校验、program 级绑定与 layout kind 校验；shader kind 的设备层 Capability 门控；baseVertex/firstInstance 对 `vertex_index` / `instance_index` 的语义；context loss 设备生命周期规则；anisotropy 纳入 implemented profile；`writeTexture.bytesPerRow` / `UNPACK_ROW_LENGTH` 语义
 - [ ] **WebGL2 后端**（L0 参考实现）
 - [ ] **WebGPU 后端**（L0 起步；L1/L2 按 Capability）
-- [ ] **Null 后端**（Headless）
-- [ ] **RenderTarget 抽象 + RenderGraph**（核心，见 [01](architecture/01-render-target.md)）
-- [ ] **着色器工具链**：WGSL linter + 构建期 naga 转译 GLSL ES 3.00 + 绑定映射 meta（[ADR-0008](adr/0008-wgsl-single-source.md)）
-- [ ] Texture / Shader / Buffer
+- [x] **Null 后端**（Headless；保留 Pass 遍历、句柄校验与资源统计）
+- [x] **RenderTarget 抽象**（首切片：描述符 / 显存估算 / Null 实现；WebGL2 / WebGPU 实现待补）
+- [x] **RenderGraph**（依赖拓扑排序、disabled 跳过、`requires` 单项 Capability 降级 + fallback 严格变弱链、clear 透传、`GRAPHICS_FEATURE_DEGRADED` 经 `device.events`）
+- [ ] **RenderGraph × Transient / Engine 集成**（TransientTargetPool 接入、主循环渲染阶段）
+- [x] **TransientTargetPool**（独立模块：按描述符跨帧复用、同帧不复用刚释放目标、显式销毁、统计；RenderGraph / 设备帧集成待补）
+- [x] **着色器工具链**：WGSL linter + 构建期 naga 31.0.1 转译 GLSL ES 3.00 + binding meta（`tools/shader-compiler`、`tools/build-shaders.ts`、最小 fixtures；[ADR-0008](adr/0008-wgsl-single-source.md)）
+- [ ] Texture / Shader / Buffer（描述符与句柄已随首切片落地；后端实现待补）
 - [ ] Sprite + Sprite Batch
 - [ ] Camera（正交）
-- [ ] Scene / Entity / Transform
+- [x] Scene / Entity / Transform（P0 已交付）
 - [ ] 基础输入
 - [ ] Browser Platform Adapter
 - [ ] **Spike：验证 Bun bundler 产出能否在微信小游戏跑通**
 - [ ] **双后端 golden image 一致性测试框架**
+
+> **P1 进度（2026-12-16）**：`packages/graphics` 已落地后端无关 Renderer API（RenderTarget / 句柄 / PassEncoder / BindGroup / writeBuffer / writeTexture / viewport / scissor）、
+> Capability 集合与 L0–L3 Feature Level 推导、Null 后端与状态机、RenderTarget 抽象、RenderGraph（依赖排序 / 单项 Capability 降级 / clear / 降级事件默认经 `device.events`）、
+> L0 命令流 id 化（ADR-0015）、独立 TransientTargetPool；最小构建期着色器链（`bun run build:shaders`，naga 31.0.1，产物 gitignore）；
+> 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind。
+> 累计 **695** 项 TS 测试（48 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`；
+> 真实浏览器 spike：`bun tools/spikes/webgl2-smoke/run.ts`（Chrome 159 headless，WebGL2 context + 生成物 GLSL 编译链接 + clear/readPixels + limits/stride 可复现探测；`--json` 输出与清理已加固）。
+> **下一组切片**：G2b — 先落实 drift-audit-6 的 6 项 G2b 前置 P1，再实现 WebGL2 资源与管线（fake GL 单测）；之后 G2c draw/状态、G2d 帧/context、G3 Browser Platform Adapter + 真实浏览器 FBO/draw/UBO/sampler 自动化。RenderGraph inputs 校验、资源生命周期硬化、TransientTargetPool / Engine 集成仍待做。
 
 验收：
 
@@ -172,7 +198,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 
 - 现状：Android 第一阶段（也是当前唯一排期路线）是 **WebView**，与 Web 端渲染与广告都同构。
 - 只有触发条件**全部满足**时才**重新评估是否启动**，且需要单独做一次决策：WebView 路径实测帧时间不达标 + 已排除引擎侧与 WebView 配置因素 + 接受原生工具链维护成本。
-- **现在唯一要做的动作不是"做"，而是"不写错"**：Renderer API 保持命令式、可序列化、无回调，资源用句柄，RenderGraph 是纯数据。这样将来真要走原生路线不用整体重写。
+- **现在唯一要做的动作不是"做"，而是"不写错"**：Renderer API 保持命令式、可序列化、无回调，命令流中的资源与 RenderTarget 用句柄 / ID 引用；RenderGraph 的 Pass 编排是 JS 控制逻辑，不进入序列化产物（ADR-0015）。这样将来真要走原生路线不用整体重写。
 - **Skia 不作为引擎渲染后端**（ADR-0011 已论证否定）。
 
 ### P6 — 3D Runtime ⬜
@@ -201,7 +227,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 | Android WebView WebGPU | 需真机实测可用率与最低版本 |
 | 最低支持基线 | 各浏览器 / WebView 最低版本待实测确定 |
 | 微信小游戏广告/服务限制 | 完整限制（次数、层级、尺寸、错误码表）待逐项核验（本地镜像已有原始文档，见 `docs/vendor/wechat-minigame/`） |
-| naga GLSL ES 3.00 覆盖边界 | 需实际跑一遍引擎用到的着色器集合 |
+| naga GLSL ES 3.00 覆盖边界 | 最小链已跑通（`tests/fixtures/shaders/valid/basic.wgsl`）；仍需跑引擎用到的完整着色器集合与双后端 golden image |
 | **AdSense H5 Games Ads 准入** | **申请制**，需已获批 AdSense 账号；不保证通过。Web 端自有站点变现的前置条件 |
 | **各 Web 门户审核规范** | 逐渠道核验后写入 `docs/platform/`；门户会因广告位/加载体积/输入/SDK 调用不规范直接拒审 |
 | **国内聚合 H5 SDK 资质** | U8SDK / Miracle / qttGame / Adgo 等均为第三方，资质、结算、合规需逐一审查 |
@@ -209,13 +235,26 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 
 ## 已完成
 
+- [x] **P0 收口（2026-12-15）**：MCP 明确移出第一阶段（CLI 闭环取代）；`bun test` 386 passed / 0 failed、`tsc --noEmit` 全绿、`check:schema-types` 通过；工作区干净且已推送 `origin/main`。
+- [x] **P1 切片 A — 渲染基础层**（2026-12-15）：`packages/graphics`（统一 Renderer API、Capability / Feature Level、RenderTarget + 显存估算、RenderGraph 排序 + 降级事件、Null 后端）；`bun test` 418 passed / 0 failed（当次新增 32 项）、typecheck 全绿。
+- [x] **P1 切片 B — L0 绑定与 Transient 池**（2026-12-15）：子智能体并行实现 BindGroup / Layout、`writeBuffer`、viewport / scissor、Null 实现；独立 `TransientTargetPool`；新增 33 项模块测试 + 9 项独立验收测试（含静态边界守卫）；`bun test` 460 passed / 0 failed。漂移审查提出 RenderGraph 序列化边界冲突，已定案 [ADR-0015](adr/0015-rendergraph-serialization-boundary.md)；其余 P1 审查项进入下一组切片。
+- [x] **P1 切片 C — L0 命令流 / 单项 Capability 降级 / Null 状态机**（2026-12-15）：子智能体 `device-command` + `graph-capability` 实现 `PassDesc.targets` → `RenderTargetId`、设备 `events`、进程内全局唯一 id、Null 状态机收紧；RenderGraph `requires` 单项能力降级、fallback 严格变弱校验、`missingCapabilities` 事件、clear 透传、默认事件总线。
+- [x] **P1 切片 D — 最小着色器构建链**（2026-12-15）：子智能体 `shader-toolchain` 落地 `tools/shader-compiler`（Rust + naga 31.0.1，构建期）、`tools/build-shaders.ts`、WGSL linter、最小 fixtures + 15 项测试；naga 已登记 AGENTS §7。最终 `bun test` 499 passed / 0 failed、`cargo test --workspace` 12 passed。
+- [x] **P1 切片 C/D 第二轮独立验收**（2026-12-15）：`verify-round2` 新增 12 项独立验收测试（partial L1 不降级、默认 `device.events`、clear 透传、全局 id / 跨设备拒绝、Null 状态机、shader build + git 生成物守卫）；最终 `bun test` 511 passed / 0 failed（31 文件）。第二轮漂移复审无 P0，列出 WebGL2 前置项并进入下一组设计切片。
+- [x] **P1 切片 E — WebGL2 前置 API / 帧生命周期**（2026-12-15）：子智能体 `api-preflight` + `frame-lifecycle` 落地 ADR-0016（阶段化 Shader + binding meta）、顶点输入布局 / step mode、`writeTexture`、`RenderTarget.destroyed`、ADR-0017 帧状态机 / `abortFrame` / `framesAborted` / RenderGraph 异常路径；子智能体 `webgl2-browser-spike` 新增 `tools/spikes/webgl2-smoke/`，实测 headless Chrome WebGL2 + naga 生成 GLSL 编译链接 + clear/readPixels 通过。`bun test` 543 passed / 0 failed。
+- [x] **P1 切片 F — WebGL2 API 收口 / RenderTarget 纹理出口**（2026-12-15）：子智能体 `preflight-hardening` 落地 ADR-0018 `colorTexture`（目标自有纹理句柄、BindGroup/writeTexture 可绑定、resize 稳定、destroy 失效、禁止单句柄 destroy）、着色器两阶段语言一致 / WGSL entryPoint / GLSL binding meta / compute 能力门控、顶点 4 字节对齐与 limits、Null draw 边界校验、静态边界守卫扩展；子智能体 `spike-hardening` 完成浏览器 spike `--json` 纯 JSON、信号与早期失败清理。`bun test` 578 passed / 0 failed。
+- [x] **P1 切片 F 第四轮独立验收 / 漂移复审**（2026-12-15）：`verify-round4` 新增 26 项独立验收测试（目标颜色纹理所有权 / BindGroup / resize / destroy、着色器契约、顶点 limits、draw 边界、静态边界、spike JSON / 清理），全量 `bun test` 604 passed / 0 failed（43 文件）；`drift-audit-4` 确认上一轮 P0/P1 全部闭环、无新 P0，并列出 WebGL2 开工前的 G0/G1 前置与资源生命周期硬化项（已写入上方 P1 清单）。
+- [x] **P1 切片 G0/G1 — WebGL2 context 边界与 naga meta loader**（2026-12-16）：`webgl2-context` 落地 DOM-free `WebGL2Context` / GL 常量 / `probeWebGL2Capabilities/Limits` / fake GL（22 项测试，含本机 headless Chrome 159 探针验证：caps L1、maxVertexBufferArrayStride=255）；`naga-meta-loader` 落地 `api/shader-meta.ts`（13 项测试，真实生成 meta + 合成归一化边界）。`bun test` 639 passed / 0 failed（45 文件）。
+- [x] **G0/G1 第五轮独立验收 / 漂移复审**（2026-12-16）：`verify-round5` 新增 16 项验收测试（真实生成 meta → loader → Null pipeline、probe/limits 边界、stride 255 / 不查询 MAX_VERTEX_ATTRIB_STRIDE、错误队列不污染、文档残留检查）；`drift-audit-5` 无 P0，平台事实核对正确，但列出 G2 开工前 P1：caps 探测与设备实现能力求交、纹理单元/UBO 绑定点 limits 与策略、firstInstance/baseVertex、loader depth/storage kind；已写入上方 P1 清单。`bun test` 655 passed / 0 failed（46 文件）。
+- [x] **P1 切片 G2a — WebGL2 契约冻结与可复现平台证据**（2026-12-16）：`g2a-contract` 落地 `intersectGraphicsCapabilities` / `WEBGL2_L0_IMPLEMENTED_CAPABILITIES` / `resolveWebGL2DeviceCapabilities`，补齐纹理单元、UBO bindings/block size/alignment、anisotropy 等 limits 与 context 方法，loader 支持 naga 四类纹理 kind；`webgl2-spike-probe` 将 limits / caps / stride 证据固化进 headless Chrome JSON（发现并记录 stride=255 对 FLOAT 返回 INVALID_OPERATION）。`bun test` 676 passed / 0 failed（47 文件）。
+- [x] **G2a 第六轮独立验收 / 漂移复审**（2026-12-16）：`verify-round6` 新增 19 项验收测试（GL 常量与真实浏览器逐项对照、caps 求交、limits/probe、anisotropy、loader 四类 kind、spike limits/stride 证据与文档）；全量 `bun test` 695 passed / 0 failed（48 文件）。`drift-audit-6` 无 P0，列出 6 项 G2b 前置 P1（BindingPlan 语义、shader kind 设备门控、baseVertex/firstInstance 内置变量语义、context loss 设备规则、anisotropy implemented profile、writeTexture row length/alignment），已写入上方下一组切片。
 - [x] **P0 切片 A — Schema 基础层**（[ADR-0014](adr/0014-schema-foundation.md)）：`specs/` 8 份 Schema、手写 JSON Schema 子集校验器（不支持关键字即报错）、规范化 JSON 序列化器 + 手写严格解析器（重复 key / 行列号）、UID 注册表、Schema → TS 类型生成（`bun run gen:schema-types` / `check:schema-types`）
 - [x] **P0 切片 B — Platform Services 接口层**：`packages/platform-services` 14 个类型文件，运行时导出仅常量表 + 2 个纯类型守卫；广告四态、Capability 如实表达缺失、无任何渠道名与实现
 
 - [x] 需求文档 v0.1.0 审视（[review/2026-12-14-solution-review.md](review/2026-12-14-solution-review.md)）
 - [x] 第二轮方案审视（[review/2026-12-15-solution-review-2.md](review/2026-12-15-solution-review-2.md)）
 - [x] 架构文档体系（`docs/architecture/` 00–09）
-- [x] ADR 0001–0013（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**）
+- [x] ADR 0001–0018（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口）
 - [x] 平台约束核验：微信小游戏（官方文档，含 WebGPU / 广告 / 更新 / 合规 / 官方引擎适配方案）、抖音小游戏（部分官方文档）、Web/Android（WebGPU 矩阵）、**Web 端广告能力（三类来源 + 逐渠道 API + 政策约束）**
 - [x] **微信小游戏官方文档全量本地镜像**（1849 页 / 5.76 MB，抓官方 Markdown 端点；工具 `tools/fetch-wechat-docs.ts`；位置 `docs/vendor/wechat-minigame/`）
 - [x] AGENTS.md

@@ -1,6 +1,6 @@
 # 00 — 架构总览
 
-> 状态：已生效 ｜ 更新日期：2026-12-15
+> 状态：已生效 ｜ 更新日期：2026-12-16
 
 ## 1. 分层
 
@@ -9,7 +9,7 @@ VentoGame
 │
 ├── Agent Development Layer        AI 的入口
 │   ├── CLI (vento)                ← Agent 的主要工作面
-│   ├── MCP Server
+│   ├── MCP Server                  ← 第一阶段推迟（2026-12-15 决议）
 │   ├── Project API  ← 唯一修改通道，Studio 与 MCP/CLI 共用
 │   ├── Project Schema / Validator
 │   └── Debug API（Headless 模拟 + 运行态探针）
@@ -123,7 +123,7 @@ Studio ───────┘                          │                  �
 
 - 所有重要数据有 JSON Schema，TypeScript 类型由 Schema 生成（[ADR-0005](../adr/0005-json-schema-single-source.md)）。
 - 项目有**强制统一的目录结构约定**，资源引用用 **UID + path 双轨**（[ADR-0010](../adr/0010-project-structure-convention.md)、[09](09-project-structure.md)）。
-- 所有修改走唯一 Project API，操作有日志、有前后状态、可回滚。CLI/MCP 是主要工作面，Studio 后置。
+- 所有修改走唯一 Project API，操作有日志、有前后状态、可回滚。CLI 是第一阶段主要工作面（MCP 推迟），Studio 后置。
 - 运行时支持 **Headless 逻辑模拟**（无渲染、无 GPU），AI 可以在没有显示环境的情况下验证战斗/任务/状态机逻辑（[ADR-0006](../adr/0006-headless-logic-simulation.md)）。
 
 ### 4.4 轻量：按需 + 显式释放 + 能力如实
@@ -190,6 +190,8 @@ ventogame/
 ├── AGENTS.md
 └── README.md
 ```
+
+> 结构说明：`tools/mcp/` 与 `packages/graphics/webgpu` 是目标结构，当前尚未实现；`packages/graphics/webgl2` 已有 DOM-free context 边界 / 能力探测（尚无 WebGL2 后端）。MCP Server 已移出第一阶段（见 [roadmap.md](../roadmap.md)）。
 
 > 相比原始方案的调整：新增 `packages/text/`（小游戏无 DOM，文本渲染必须自建）；`packages/wasm/` 内每个模块同时包含 Rust crate 与 TS 包装；新增 `packages/graphics/{webgpu,webgl2,null}` 多后端；新增 `packages/platform-services/` 平台服务层。
 

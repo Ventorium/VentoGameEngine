@@ -1,7 +1,7 @@
 # VentoGame
 
 > AI Agent Native、轻量化、数据驱动的自研跨平台 2D/3D 游戏引擎。
-> 文档版本 0.2.0 ｜ 状态：架构与初始开发
+> 文档版本 0.3.9 ｜ 状态：P0 已收口，P1 进行中（G2a 契约已通过第六轮验收；下一步 G2b WebGL2 资源与管线，先落实 6 项 G2b 前置 P1）
 
 VentoGame 从零构建一套独立的游戏运行时、渲染系统、资源管理系统、平台适配层和 AI 开发工具链，
 **不以 Unity / Unreal / Godot / Cocos / Laya 等现有引擎作为底层依赖**。
@@ -16,8 +16,10 @@ rustup target add wasm32-unknown-unknown
 
 bun install              # 安装依赖
 bun run build:wasm       # 编译 Rust → wasm，产出 .wasm 与 .wasm.br
+bun run build:shaders    # WGSL → GLSL ES 3.00 + binding meta（构建期 naga）
 bun test                 # 运行测试
 bun run example:headless # 运行 Headless 引擎示例（无 GPU / 无显示环境）
+bun run example:graphics # 运行 RenderGraph + Null 后端示例（无 GPU）
 bun run bench            # WASM vs TS 基准（宿主机，非平台证据）
 bun run typecheck        # 类型检查
 ```
@@ -26,12 +28,13 @@ bun run typecheck        # 类型检查
 
 | 里程碑 | 状态 |
 |---|---|
-| 架构文档体系（`docs/`）+ ADR 0001–0013 | ✅ |
+| 架构文档体系（`docs/`）+ ADR 0001–0018 | ✅ |
 | Monorepo 骨架（Bun workspace + Cargo workspace） | ✅ |
 | Rust WASM 工具链打通（手写 C ABI + 加载器 + TS 回退 + 一致性测试） | ✅ |
 | **引擎核心垂直切片**（Core / Platform / Scene / Engine，Headless 可运行） | ✅ |
-| P0 剩余：Project Schema + Project API + Validator + CLI + MCP | ⬜ 下一步 |
-| P1 最小可运行 2D Runtime | ⬜ |
+| **P0 项目工具链**（Schema 基础层 / Project API / Validator / CLI 18 命令；MCP 移出第一阶段） | ✅ |
+| **P1 进行中**：渲染基础层（命令流 / 能力级降级 / 着色器构建链 / WebGL2 前置 API / colorTexture / context 边界 / naga meta loader / G2a 契约 / 真实浏览器 smoke） | 🟡 进行中 |
+| P1 其余：WebGL2 / WebGPU 后端、Sprite、输入、Browser Adapter、打包 spike、RenderGraph inputs 校验、资源生命周期硬化、Transient / Engine 集成 | ⬜ 下一步 |
 
 > **优先级：引擎是本，商业化是末。** 广告 / 账号 / 支付 / 渠道在 P0–P3 只落接口，实现推迟到 P4/P5（[ADR-0013](docs/adr/0013-commercialization-interface-only.md)）。
 
@@ -45,6 +48,7 @@ bun run typecheck        # 类型检查
 
 - [架构总览](docs/architecture/00-overview.md)
 - [渲染目标抽象 RenderTarget](docs/architecture/01-render-target.md) — 核心设计
+- [统一 Renderer API 与 Feature Level](docs/architecture/07-graphics-abstraction.md)
 - [平台适配层](docs/architecture/02-platform-adapter.md)
 - [TS ↔ WASM 边界](docs/architecture/03-wasm-boundary.md)
 - [资源生命周期](docs/architecture/04-asset-lifecycle.md)
@@ -63,15 +67,26 @@ bun run typecheck        # 类型检查
 │   ├── platform/          平台适配层接口 + Headless 实现
 │   ├── scene/             Scene / Entity / Component + Transform SoA + 序列化
 │   ├── engine/            主循环 / 场景管理 / 引擎生命周期
+│   ├── graphics/          统一 Renderer API / Capability / RenderTarget / RenderGraph / Null 后端
+│   ├── agent-sdk/         Project API / Schema / Validator / 场景实体组件操作
+│   ├── platform-services/ 平台服务接口（仅类型 + Capability + 错误码，无实现）
 │   └── wasm/
 │       ├── runtime/       WASM 加载层（浏览器 / 微信小游戏 / 字节）
 │       └── math/          Rust crate + TS 包装 + TS 回退
 ├── examples/
-│   └── headless-basic/    无 GPU 可运行的引擎示例
+│   ├── headless-basic/    无 GPU 可运行的引擎示例
+│   └── render-graph-null/ RenderGraph + Null 后端的无 GPU 示例
 ├── tools/
+│   ├── cli/               vento 命令行工具（18 个 P0 命令）
+│   ├── shared/            CLI / 未来 MCP 共用的项目会话引导
+│   ├── shader-compiler/   构建期 WGSL → GLSL ES 3.00（Rust + naga）
+│   ├── shaders/           WGSL linter
 │   ├── build-wasm.ts      cargo → .wasm / .wasm.br + 导出符号校验
+│   ├── build-shaders.ts   shader lint → naga 转译 → GLSL + meta
+│   ├── gen-schema-types.ts Schema → TS 类型生成
 │   ├── bench-wasm-math.ts 基准测试
-│   └── fetch-wechat-docs.ts 微信小游戏官方文档抓取
+│   ├── fetch-wechat-docs.ts 微信小游戏官方文档抓取
+│   └── spikes/webgl2-smoke/ 真实浏览器 WebGL2 像素 smoke
 └── tests/
 ```
 

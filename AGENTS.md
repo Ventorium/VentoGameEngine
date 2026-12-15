@@ -63,7 +63,7 @@ VentoGame 是**自研**轻量级跨平台游戏引擎。
 - 屏幕（默认帧缓冲）只是 `RenderTarget` 的一个实现，不是特殊分支。
 - **渲染器只依赖统一的 Renderer API**，后端为 WebGPU（优先）/ WebGL2（降级）/ Null（Headless）。
 - **Feature Level 由 Capability 集合推导，不由后端名推导。** L0 是交付底线；L1+ 功能必须在 RenderGraph 层提供降级路径，且降级必须上报事件。
-- **渲染指令必须命令式、可序列化、无回调**，资源用句柄引用。
+- **渲染指令必须命令式、可序列化、无回调**，资源用句柄引用（指**命令流**；Pass 编排是 JS 控制逻辑，见 ADR-0015）。
 - **不把 Skia 作为引擎渲染后端**（只可能作为文字/矢量光栅化源，且需单独评估体积）。
 - 详见 `docs/architecture/01-render-target.md`、`docs/architecture/07-graphics-abstraction.md`、ADR-0001 / ADR-0007 / ADR-0008 / ADR-0011。
 
@@ -145,7 +145,7 @@ VentoGame 是**自研**轻量级跨平台游戏引擎。
 ### 6.3 Android
 
 - **Android 第一阶段（也是当前唯一排期路线）是 WebView**，与 Web 端渲染与广告都同构。原生渲染后端（wgpu）**不排期**，触发条件见 ADR-0011。
-- 因此现在唯一要做的动作是"**不写错**"：渲染指令命令式、可序列化、无回调，资源用句柄，RenderGraph 是纯数据。
+- 因此现在唯一要做的动作是"**不写错**"：渲染指令命令式、可序列化、无回调；命令流中的资源与 RenderTarget 用句柄 / ID 引用；RenderGraph 的 Pass 编排是 JS 控制逻辑，不进入序列化产物（ADR-0015）。
 
 ### 6.4 通用
 
@@ -155,7 +155,9 @@ VentoGame 是**自研**轻量级跨平台游戏引擎。
 
 | 依赖 | 用途 | 许可证 | 引入范围 | 审查日期 |
 |---|---|---|---|---|
-| （暂无） | | | | |
+| naga 31.0.1 | 构建期 WGSL → GLSL ES 3.00 转译（`tools/shader-compiler`，ADR-0008） | MIT OR Apache-2.0（`cargo info naga@31.0.1` / crates.io 元数据核验） | **仅构建期工具链**（host binary），不进入运行时/小游戏包体 | 2026-12-15 |
+
+> 说明：naga 是 `tools/shader-compiler` 的唯一直接第三方依赖；其传递依赖由 `Cargo.lock` 锁定，`cargo metadata` 核验均为宽松许可（MIT / Apache-2.0 / BSD-2-Clause / Zlib / Unicode-3.0），仅在构建期使用。
 
 ## 8. 记忆与进度
 

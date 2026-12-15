@@ -1,0 +1,15 @@
+[package]
+name = "vento-shader-compiler"
+version = "0.1.0"
+edition = "2021"
+description = "VentoGame 构建期 WGSL → GLSL ES 3.00 转译工具（naga）"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "vento-shader-compiler"
+path = "src/main.rs"
+
+[dependencies]
+# 构建期工具，不进入运行时。版本锁定，升级需全量 golden image 回归（ADR-0008）。
+naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in", "glsl-out"] }

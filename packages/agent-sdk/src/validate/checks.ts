@@ -130,7 +130,7 @@ export const CHECKS: readonly CheckDescriptor[] = [
     status: 'skipped',
     level: 'error',
     spec: '错误',
-    reason: 'WGSL linter 属于 P1（ADR-0008）；本切片没有着色器静态检查器，未做任何验证',
+    reason: 'WGSL linter 已在 tools/shaders/lint-wgsl.ts（构建期工具）落地；尚未接入 Project Validator（接线排后续切片），未做任何验证',
   },
   {
     id: 'min-feature-level',

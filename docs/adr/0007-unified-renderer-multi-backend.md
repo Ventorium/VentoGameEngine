@@ -3,6 +3,7 @@
 > 状态：已生效 ｜ 日期：2026-12-15
 > **替代 [ADR-0002](0002-webgl2-only-baseline.md)（WebGL2 唯一基线）**
 > 影响文档：[architecture/07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[01-render-target.md](../architecture/01-render-target.md)、[02-platform-adapter.md](../architecture/02-platform-adapter.md)、[platform/](../platform/)
+> 术语更新（2026-12-15）：本文 `minLevel` 对应实现中的 `RenderPass.minFeatureLevel`；单项能力要求由 `requires` 表达（见 01/07）。
 
 ## 背景
 

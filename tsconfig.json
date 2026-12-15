@@ -8,6 +8,7 @@
       "@ventogame/platform": ["./packages/platform/src/index.ts"],
       "@ventogame/scene": ["./packages/scene/src/index.ts"],
       "@ventogame/engine": ["./packages/engine/src/index.ts"],
+      "@ventogame/graphics": ["./packages/graphics/src/index.ts"],
       "@ventogame/wasm-runtime": ["./packages/wasm/runtime/src/index.ts"],
       "@ventogame/wasm-math": ["./packages/wasm/math/src/index.ts"],
       "@ventogame/agent-sdk": ["./packages/agent-sdk/src/index.ts"],

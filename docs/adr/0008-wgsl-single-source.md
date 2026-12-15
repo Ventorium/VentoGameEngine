@@ -2,6 +2,8 @@
 
 > 状态：已生效 ｜ 日期：2026-12-15
 > 影响文档：[architecture/07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[platform/wechat-minigame.md](../platform/wechat-minigame.md)
+> 实现状态（2026-12-15）：最小构建链落在 `tools/shader-compiler` + `tools/build-shaders.ts`（`tools/asset-compiler` 尚为目标结构）；当前只产出 vertex / fragment 的 GLSL ES 3.00 + meta，compute 支持随 L2 补齐。
+> 变体选择（2026-12-15）：由 `caps.shaderLanguage` 与加载层决定，不按后端名（见 ADR-0016）。
 
 ## 背景
 
@@ -37,7 +39,7 @@ assets/shaders/sprite.wgsl
                                  + sprite.webgl2.meta.json（binding / UBO → uniform 映射）
 ```
 
-- 变体按后端打包，运行期按后端选择，**不携带对方变体**。
+- 变体按构建目标 / 产物打包，运行期按 `caps.shaderLanguage` 与加载层选择（不按后端名，见 ADR-0016），**不携带对方变体**。
 - WebGL2 变体需要 `meta.json`：记录 WGSL binding group/binding 到 GLSL uniform / uniform block / texture unit 的映射，供 WebGL2 后端绑定资源。
 
 ### 3. WGSL 子集约束（强制，linter 在构建期拦截）
@@ -46,7 +48,7 @@ WebGL2 表达不了的特性，**不允许出现在共享着色器里**。linter
 
 | 禁止（共享着色器） | 原因 |
 |---|---|
-| `@compute` 入口 | WebGL2 无 Compute。Compute 着色器必须单独成文件，声明 `minLevel: L2`，只用于 WebGPU |
+| `@compute` 入口 | WebGL2 无 Compute。Compute 着色器必须单独成文件，声明 `minFeatureLevel: 2`，只用于 WebGPU |
 | `storage` buffer / `storage_texture` | WebGL2 无对应 |
 | `texture_storage_*` 写入 | 同上 |
 | `textureSample` 用于非片段着色器 | GLSL ES 3.00 无隐式导数 |

@@ -1,6 +1,6 @@
 # ADR-0011 — Android 渲染路线：WebView 为第一阶段唯一路线；原生后端为长期备选（不排期）；Skia 不作为引擎渲染后端
 
-> 状态：已生效 ｜ 日期：2026-12-15 ｜ **2026-12-15 修订：原生后端降级为"不排期的长期备选"**
+> 状态：已生效 ｜ 日期：2026-12-15 ｜ **2026-12-15 修订：原生后端降级为"不排期的长期备选"** ｜ RenderGraph 序列化边界由 [ADR-0015](0015-rendergraph-serialization-boundary.md) 澄清
 > 影响文档：[architecture/07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[platform/web-and-android.md](../platform/web-and-android.md)、[platform/web-advertising.md](../platform/web-advertising.md)、[roadmap.md](../roadmap.md)
 
 ## 背景
@@ -53,7 +53,7 @@ Native 侧
 
 - **命令式、可序列化、无回调。** 渲染指令要能编码成紧凑字节流，不能依赖 JS 闭包或回调。
 - 资源用句柄（handle）引用，不传 JS 对象。
-- RenderGraph 描述是纯数据，可整体传给原生侧重建。
+- RenderGraph 描述是纯数据，可整体传给原生侧重建。**（已被 [ADR-0015](0015-rendergraph-serialization-boundary.md) 澄清：只需命令流可序列化；Pass 编排是 JS 控制逻辑。）**
 - 着色器是 WGSL（与 wgpu 原生一致，见 [ADR-0008](0008-wgsl-single-source.md)），**不需要转译**。
 
 > 这条约束现在不产生额外工作量（本来就应该这样设计），但如果先写成"回调满天飞"的渲染器，将来真要走原生路线就得整体重写。**这是本 ADR 最重要的现实意义——它是一个"不写错"的约束，而不是一个"要做"的计划。**

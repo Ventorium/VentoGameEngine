@@ -9,6 +9,8 @@ target/
 dist/
 *.wasm
 *.wasm.br
+# WGSL → GLSL ES 3.00 构建期生成物（ADR-0008；WGSL 源入库，GLSL/meta 不入库）
+dist/shaders/
 
 # 编辑器 / 系统
 .DS_Store

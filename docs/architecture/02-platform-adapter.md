@@ -1,6 +1,6 @@
 # 02 — 平台适配层
 
-> 状态：已生效 ｜ 更新日期：2026-12-15
+> 状态：已生效 ｜ 更新日期：2026-12-16
 > 关联：[platform/](../platform/)、[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0009](../adr/0009-platform-services-layer.md)、[07-graphics-abstraction.md](07-graphics-abstraction.md)、[08-platform-services.md](08-platform-services.md)
 
 ## 1. 原则
@@ -67,6 +67,8 @@ export interface GraphicsPlatform {
 > **后端降级约束**：同一个 Canvas 上 `getContext('webgpu')` 与 `getContext('webgl')` 不能共存（微信小游戏已核验）。因此后端降级必须**重建上下文并重新创建所有 GPU 资源**，不能运行时热切换。后端选择流程见 [07](07-graphics-abstraction.md) §4。
 >
 > **WebGPU 能力不假定**：MRT、异步管线编译、`importExternalTexture`、`timestampWrites`、`popErrorScope` 在微信小游戏上均不可用，必须通过 Capability 探测（见 [ADR-0007](../adr/0007-unified-renderer-multi-backend.md) §5）。
+>
+> **WebGL2 上下文注入边界（G0 接口已落地）**：`packages/graphics/src/webgl2/` 提供 DOM-free 的 `WebGL2Context`（opaque GL 句柄）与 `probeWebGL2Capabilities/Limits`；WebGL2 后端只接受 Platform Adapter 注入的结构化 context/factory，`packages/graphics` 不得直接依赖 `document` / `window` / 平台 API。Browser Platform Adapter 的最小 canvas/context 提供仍待 G3；真实浏览器像素验证与真机验证的证据等级见 [platform/web-and-android.md](../platform/web-and-android.md)。
 
 ### 2.2 AudioPlatform（双轨）
 
@@ -189,7 +191,7 @@ export interface PlatformCapabilities {
 规则：
 
 - Capability 为 `false` 时，调用对应能力必须返回 `CAPABILITY_UNAVAILABLE` 错误码，**不得静默降级**。
-- 需要降级的地方必须在**适配层内部**完成，并向运行时上报降级事件（例如 `AUDIO_BACKEND_DEGRADED`、`GRAPHICS_FEATURE_DEGRADED`）。
+- 适配层内部的降级（如 `AUDIO_BACKEND_DEGRADED`）在适配层消化并上报；图形能力级降级发生在 **RenderGraph 层**，上报 `GRAPHICS_FEATURE_DEGRADED`（见 07 §3.3）。
 - **不得伪造平台不具备的能力。** Web 没有平台激励视频广告，就让 Capability 为 `false`，不提供假实现。
 
 ## 4. 各平台适配要点

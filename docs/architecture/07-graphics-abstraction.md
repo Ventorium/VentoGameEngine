@@ -1,8 +1,9 @@
 # 07 — 图形抽象层（统一 Renderer API）
 
-> 状态：已生效 ｜ 更新日期：2026-12-15
-> 对应决策：[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0008](../adr/0008-wgsl-single-source.md)、[ADR-0011](../adr/0011-android-native-render-escalation.md)
+> 状态：已生效 ｜ 更新日期：2026-12-16
+> 对应决策：[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0008](../adr/0008-wgsl-single-source.md)、[ADR-0011](../adr/0011-android-native-render-escalation.md)、[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)、[ADR-0016](../adr/0016-shader-stage-variants.md)、[ADR-0017](../adr/0017-frame-lifecycle-and-target-liveness.md)、[ADR-0018](../adr/0018-rendertarget-color-texture-export.md)
 > 关联：[01-render-target.md](01-render-target.md)、[02-platform-adapter.md](02-platform-adapter.md)
+> 实现状态（2026-12-16）：`packages/graphics` 已落地后端无关 API（含 BindGroup / writeBuffer / writeTexture / viewport / scissor）、Capability / Feature Level 推导、RenderTarget 抽象（含 `destroyed` 与 `colorTexture`）、RenderGraph（依赖排序、单项 Capability 降级、clear 透传、降级事件默认经 `device.events`）、帧状态机（`beginFrame` / `submit` / `present` / `abortFrame`）、独立 `TransientTargetPool`、Null 后端与 Null 状态机补齐；构建期着色器链 `tools/shader-compiler` + `tools/build-shaders.ts`（naga 31.0.1）、阶段化 Shader + binding meta、顶点输入布局 / 对齐 / limits、Null draw 边界校验已落地。G0/G1/G2a 已落地：DOM-free `WebGL2Context` + fake GL 夹具 + `probeWebGL2Capabilities/Limits`、naga meta → `ShaderBindingMeta` loader、capability 求交与 L0 profile、绑定相关 limits / anisotropy、四类纹理 kind。本机 headless Chrome WebGL2 spike 已通过（`tools/spikes/webgl2-smoke`，含 JSON 报告、limits/stride 探测与清理加固）。**WebGL2 / WebGPU 后端尚未实现**，RenderGraph 与 TransientTargetPool 尚未接入 Engine 主循环。
 
 ## 1. 核心命题
 
@@ -26,6 +27,7 @@
 
 1. **禁止按后端名写分支。** 渲染器与业务代码里不允许出现 `if (backend === 'webgpu')`。差异一律通过 Capability / Feature Level 表达。
 2. **渲染指令必须可序列化。** 用句柄引用资源，不用 JS 对象；不用闭包做绘制回调。理由见 [ADR-0011](../adr/0011-android-native-render-escalation.md)（为未来原生后端留升级空间）。
+   > 边界（[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)）：需要序列化的是 **命令流**（`FrameEncoder` / `PassEncoder` 的参数与指令）；`RenderPass.execute` 等 Pass 编排是 JS 侧引擎控制逻辑，不进入序列化产物。
 3. **L0 是交付底线。** 所有内容必须能在 L0 完整运行，L1+ 功能必须有降级路径。
 
 ## 2. Renderer API 形状
@@ -38,6 +40,7 @@ export interface GraphicsDevice {
   readonly featureLevel: FeatureLevel;        // 0 | 1 | 2 | 3
   readonly caps: GraphicsCapabilities;        // 见 §3
   readonly limits: GraphicsLimits;
+  readonly events: EventBus<GraphicsEvents>;  // 设备级事件通道（降级事件等）
 
   // ── 资源（全部返回句柄，不返回平台对象） ──
   createBuffer(desc: BufferDesc): BufferHandle;
@@ -45,19 +48,29 @@ export interface GraphicsDevice {
   createSampler(desc: SamplerDesc): SamplerHandle;
   createShader(desc: ShaderDesc): ShaderHandle;
   createRenderPipeline(desc: PipelineDesc): PipelineHandle;
+  createBindGroupLayout(desc: BindGroupLayoutDesc): BindGroupLayoutHandle;
+  createBindGroup(desc: BindGroupDesc): BindGroupHandle;
+  writeBuffer(handle: BufferHandle, data: ArrayBuffer | ArrayBufferView, offsetBytes?: number): void;
+  writeTexture(handle: TextureHandle, data: ArrayBuffer | ArrayBufferView, options?: TextureWriteOptions): void;
   destroy(handle: ResourceHandle): void;
+
+  // ── RenderTarget（见 01） ──
+  createRenderTarget(desc: RenderTargetDescriptor): RenderTarget;
+  /** 全局唯一的屏幕 RenderTarget，由设备初始化时创建并缓存。 */
+  getScreenRenderTarget(): RenderTarget;
 
   // ── 帧 ──
   beginFrame(): FrameEncoder;
   submit(encoder: FrameEncoder): void;
   present(): void;
+  abortFrame(encoder: FrameEncoder): void;
 }
 
 export interface FrameEncoder {
   beginPass(desc: PassDesc): PassEncoder;   // 绑定 RenderTarget（见 01）
   endPass(): void;
   /** 可选：把本帧指令导出为字节流（为原生后端留口，当前实现可返回 null） */
-  encode?(): Uint8Array;
+  encode?(): Uint8Array | null;
 }
 ```
 
@@ -65,7 +78,80 @@ export interface FrameEncoder {
 
 - **句柄而非对象**：`BufferHandle` / `TextureHandle` 是数字或字符串 ID，后端内部维护句柄 → 平台对象的映射。句柄可序列化，是"指令流可导出"的前提。
 - **无回调**：`PassEncoder` 的绘制方法都是同步的 `draw(vertexCount, instanceCount, ...)`，不允许传入函数。
-- **RenderTarget 统一**：`PassDesc.targets` 就是 [01](01-render-target.md) 定义的 `RenderTarget`。屏幕只是其中一个实现。
+- **RenderTarget 统一**：屏幕只是 [01](01-render-target.md) 定义的 `RenderTarget` 的一个实现。
+  按 ADR-0015，命令流中的 `PassDesc.targets` 使用 `RenderTargetId`（不是 RenderTarget 实例）；RenderGraph 编排层可持有 RenderTarget 对象做依赖推导。
+  RenderTargetId 与资源句柄进程内全局唯一、永不复用；设备按 id 解析并校验归属。
+
+### 2.1 绑定与命令 API（L0）
+
+```ts
+export type ShaderStage = 'vertex' | 'fragment' | 'compute';
+export type BindGroupLayoutEntryKind =
+  | 'uniform-buffer' | 'texture' | 'sampler' | 'storage-buffer' | 'storage-texture';
+
+export interface BindGroupLayoutEntry {
+  readonly binding: number;                 // @binding，非负整数，layout 内唯一
+  readonly visibility: readonly ShaderStage[];
+  readonly kind: BindGroupLayoutEntryKind;
+}
+
+export type BindGroupEntry =
+  | { readonly binding: number; readonly buffer: BufferHandle; readonly offsetBytes?: number; readonly sizeBytes?: number }
+  | { readonly binding: number; readonly texture: TextureHandle }
+  | { readonly binding: number; readonly sampler: SamplerHandle };
+```
+
+- 管线：`PipelineDesc.bindGroupLayouts` 按 group index 顺序声明布局；`PassEncoder.setBindGroup(index, bindGroup)`。
+- 命令：`PassEncoder.setViewport(x, y, w, h)`、`setScissorRect(x, y, w, h)`；`GraphicsDevice.writeBuffer` 同步上传字节。
+- Capability 规则：layout 的 `compute` 可见性依赖 `caps.compute`；`storage-buffer` / `storage-texture` 分别依赖 `caps.storageBuffer` / `caps.storageTexture`；缺失时返回 `CAPABILITY_UNAVAILABLE`。
+- `sizeBytes` 省略时绑定长度为 `buffer.size - offsetBytes`，必须大于 0；当前 layout 兼容性按**句柄相等**判断（不是结构等价）。
+- 限制：`GraphicsLimits.maxBindGroups`（Null 默认 4）；`maxVertexAttributes`（Null 默认 16）、`maxVertexBufferArrayStride`（Null 默认 2048，为 headless 夹具值；WebGL2 规范硬上限 255，4 字节对齐后有效 252）。
+- 绑定相关 limits（G2a）：`maxTextureImageUnits`（每阶段保守值）、`maxCombinedTextureImageUnits`、`maxUniformBufferBindings`、`maxUniformBlockSize`、`maxVertexUniformBlocks`、`maxFragmentUniformBlocks`、`uniformBufferOffsetAlignment`、`maxAnisotropy`。WebGL2 探测与引擎值/平台值的区分见 §13。
+
+### 2.2 着色器、顶点输入与纹理上传（ADR-0016）
+
+```ts
+export interface ShaderDesc {
+  readonly label?: string;
+  readonly stage: ShaderStage;               // 一个句柄对应一个 stage
+  readonly language: ShaderLanguage;
+  readonly code: string;
+  readonly entryPoint?: string;              // 入口点唯一来源
+  readonly bindings?: ShaderBindingMeta;     // glsl-es-300 变体的构建期 binding meta
+}
+
+export interface PipelineDesc {
+  readonly vertexShader: ShaderHandle;
+  readonly fragmentShader: ShaderHandle;
+  readonly bindGroupLayouts?: readonly BindGroupLayoutHandle[];
+  readonly vertexBuffers?: readonly VertexBufferLayout[];
+  // primitive / colorFormat / depthFormat / sampleCount / blend / cullMode / depthTest / depthWrite
+}
+```
+
+- 渲染管线必须链接 vertex 与 fragment 两个阶段；`createRenderPipeline` 校验句柄存在、stage 匹配、两阶段语言一致（不匹配 / 混用 `INVALID_ARGUMENT`）。
+- `language: 'wgsl'` 必须显式提供非空 `entryPoint`；`language: 'glsl-es-300'` 必须提供 `bindings`（空 meta `{ uniformBlocks: [], textures: [] }` 合法），否则 `INVALID_ARGUMENT`。`stage: 'compute'` 在 `caps.compute === false` 时创建失败（`CAPABILITY_UNAVAILABLE`）。
+- `ShaderBindingMeta` 是纯数据：`uniformBlocks[{group, binding, name?, glslName}]`、`textures[{kind, glslName, texture{...}, sampler?{...}}]`；由 `loadNagaShaderMeta` / `findNagaShaderStage` / `shaderBindingMetaFromNaga` 从 naga meta 的 stage 条目归一化加载（`sampler: null` 与空 `name` 省略、严格结构校验）。`ShaderTextureBindingKind` 覆盖 naga 的 `sampled-texture` / `storage-texture` / `depth-texture` / `external-texture`；loader 只做格式加载，设备/pipeline 必须按 Capability 门控（depth 采样属 L1、storage 与 external 不属 WebGL2 L0）。`ShaderStage` 包含 compute，但 compute 管线属 L2、暂未实现。
+- 顶点布局：`VertexBufferLayout { slot, arrayStride, stepMode?: 'vertex' | 'instance', attributes: { shaderLocation, offset, format }[] }`；`VertexFormat` 支持 `float32 / float32x2 / float32x3 / float32x4 / uint8x4 / uint16x2 / uint16x4`。slot / shaderLocation 在管线内唯一；`arrayStride` 与 attribute `offset` 必须 4 字节对齐，`arrayStride <= limits.maxVertexBufferArrayStride`、`shaderLocation < limits.maxVertexAttributes`；`setVertexBuffer` 的 offset 也要求 4 字节对齐。
+- 纹理上传：`writeTexture(handle, data, options?)`，`TextureWriteOptions { mipLevel?, originX?, originY?, width?, height?, bytesPerRow? }`。校验 format 的每像素字节、mip 级别、矩形边界与 `byteLength`。host upload（`writeBuffer` / `writeTexture`）不要求 usage 含 `copy-dst`（与既有 `writeBuffer` 语义一致）；后端可按需附加等价用途。`formatBytesPerPixel` 与 RenderTarget 显存估算共用同一字节表。
+- `draw` / `drawIndexed` 前，pipeline 声明的 bind group 槽位与 vertex buffer slot 必须全部已绑定，否则 `INVALID_STATE`。
+- Null 的 draw 边界校验：非索引 draw 校验 vertex buffer 容量 / stride / first* / count；索引 draw 还必须已 `setIndexBuffer`，并校验 index buffer 容量。**已知限制**：命令流不读回索引值，因此无法验证最大索引对应的顶点范围（真实后端必须负责）。
+- 跨 Pass 采样：`RenderTarget.colorTexture`（ADR-0018）为离屏 `sampleCount=1` 目标提供稳定 `TextureHandle`，可直接用于 `BindGroup` texture entry / `writeTexture`；屏幕目标与 MSAA 目标返回 `null`；深度附件句柄留待 L1。
+
+### 2.3 帧生命周期（ADR-0017）
+
+```text
+beginFrame → submit → present → beginFrame
+beginFrame → abortFrame → beginFrame        （失败/放弃）
+```
+
+- `beginFrame()`：无打开帧、且无已提交未 present 帧时才允许。
+- `submit(encoder)`：必须是当前打开帧且无打开的 Pass；提交后成为待 present 帧。
+- `present()`：只对已提交未 present 帧有效；无提交帧/重复 present → `INVALID_STATE`。
+- `abortFrame(encoder)`：丢弃当前打开帧（不 submit / 不 present / 不计 `framesSubmitted`），要求无打开的 Pass；之后可开始新帧。
+- RenderGraph 在 Pass / beginPass 抛错时调用 `abortFrame`，不提交半帧。
+- `abortFrame` 是 **best-effort**：WebGL2 已立即执行的命令无法回滚，渲染方下一帧必须自行 clear；不得把 abort 当回滚保证。
+- `present()` 失败不改变待 present 状态，可重试；持续失败按设备丢失处理（需要重建 GraphicsDevice）。`abortFrame` 不接受已提交帧。
 
 ## 3. Capability 与 Feature Level
 
@@ -103,14 +189,26 @@ export interface GraphicsCapabilities {
   asyncPipelineCompile: boolean;   // 微信 WebGPU = false
   errorScope: boolean;             // 微信 WebGPU popErrorScope 恒 null
   shaderLanguage: readonly ('wgsl' | 'glsl-es-300')[];
+  extensions: readonly string[];   // L3：按 adapter.features 逐项发现
 }
 ```
+
+**推导规则（`deriveFeatureLevel`）**：
+
+- **L0**：`uniformBuffer` ∧ `instancing` ∧ `nonPowerOfTwoMipmap`（基线；不满足时设备不得被创建——Null 设备在构造时校验，其它后端必须同样拒绝）；
+- **L1**：L0 ∧ `floatRenderTarget` ∧ `depthTextureSampling` ∧ `msaa === 4` ∧ `mrt >= 2`；
+- **L2**：L1 ∧ `compute` ∧ `storageBuffer` ∧ `storageTexture` ∧ `indirectDraw` ∧ `timestampQuery`；
+- **L3**：L2 ∧ `extensions.length > 0`。
+
+L1 / L2 都是**整组能力**，缺任意一项则级别封顶在下级（连续推导）。单项能力是否可用一律读 `caps` 本身，不要用 level 数字代替。
 
 ### 3.3 降级规则
 
 - Capability 为 `false` 时，对应功能**必须**走降级路径或明确报错，禁止静默产出错误画面。
-- 降级发生在 **RenderGraph 层**：同一个 Pass 契约提供两个实现，按 Capability 选一个。
-- 每次降级上报 `GRAPHICS_FEATURE_DEGRADED` 事件（feature 名 + 当前 Level + 后端），可由 `game.get_capabilities` / `game.get_errors` 读取。
+- 降级发生在 **RenderGraph 层**：同一个 Pass 契约提供两个实现，按 Capability 选一个。判定同时检查 `minFeatureLevel` 与 `requires?: Partial<GraphicsCapabilities>`；
+  `requires` 的 boolean 只能要求 `true`，数值能力按实际值 `>=` 要求值，数组能力要求包含全部元素。有条件 Pass 必须提供严格更弱的 `fallback` 链，最终落到无条件 Pass。
+- 降级事件 `GraphicsDegradedEvent` 含 `missingCapabilities`（主 Pass 未满足的 `featureLevel:N` / 能力 key / `key>=N` / `key:value`）；
+  `RenderGraph` 未显式传入 `events` 时发到 `device.events`，显式传入时只发该总线。可由 `game.get_capabilities` / `game.get_errors` 读取（Engine 接入待完成）。
 
 ```text
 L2 可用：   GpuCullPass(compute) → indirectDraw
@@ -148,10 +246,15 @@ L2 不可用： CpuCullPass          → draw          （同一输出语义）
 
 - **WGSL 是唯一事实来源**（`assets/shaders/*.wgsl`）。
 - 构建期用 naga 转译出 **GLSL ES 3.00** 变体 + 绑定映射 meta。
-- 运行期按后端选变体，**不携带对方变体**；**禁止运行时转译**。
+- 运行期按 `caps.shaderLanguage` 与加载层选择变体（不得按后端名分支），**不携带对方变体**；**禁止运行时转译**。
 - 共享着色器禁用 Compute / Storage / 其他 WebGL2 无法表达的特性，构建期 linter 拦截。
-- Compute 着色器独立成文件，声明 `minLevel: L2`。
+- Compute 着色器独立成文件，声明 `minFeatureLevel: 2`（或 `requires: { compute: true }`）。
 - 每个着色器有 **golden image 一致性测试**，WebGPU 与 WebGL2 双路径比对。
+
+> **实现状态（2026-12-15）**：最小构建链已落地：`tools/shader-compiler`（Rust + naga 31.0.1，构建期）读取 WGSL 输出 vertex / fragment 两份 GLSL ES 3.00 + binding meta；
+> `tools/build-shaders.ts` 负责 lint → cargo build → 转译，产物在 `dist/shaders/`（gitignore，不提交生成 GLSL）；`tools/shaders/lint-wgsl.ts` 拦截 `@compute`、storage、扩展等共享着色器禁用项。
+> ADR-0016 已落地：`ShaderDesc` 按 stage 建模、`PipelineDesc` 链接 vertex/fragment 两个 shader 句柄；WGSL 显式 entryPoint、GLSL 必须 bindings、两阶段语言一致，compute 按 caps 门控。naga meta 的 stage 条目通过 `api/shader-meta.ts` 归一化为 `ShaderBindingMeta`（2026-12-16）。
+> 已知限制：当前只接受 vertex / fragment（compute 随 L2 补齐）；linter 是最小词法规则，尚未覆盖 helper 调用图、数组长度/运行时反射、显式 LOD 语义差异等 ADR-0008 全部条目。
 
 ## 6. 后端矩阵
 
@@ -242,3 +345,18 @@ Quality Controller（需求 §6.9）在 Feature Level 之上再叠一层**动态
 - 运行时基础包体增量（双后端 + 双 shader 变体）。
 - naga 转译的 GLSL ES 3.00 覆盖边界。
 - WebGPU Compatibility Mode（映射 GLES 3.1）在低端 Android 的实际表现。
+
+## 13. WebGL2 上下文注入与验证证据等级
+
+- **上下文注入边界（G0 已落地接口）**：`packages/graphics/src/webgl2/` 提供 DOM-free 的 `WebGL2Context`（opaque GL 句柄）、GL 常量、`probeWebGL2Capabilities/Limits` 与 `tests/fixtures/webgl2-fake-context.ts`。WebGL2 后端只接受 Platform Adapter 注入的结构化 context；`packages/graphics` 不依赖 `document` / `window` / 平台 API。Browser Platform Adapter 的最小 canvas/context 提供仍待 G3。
+- **证据等级**：`Null 逻辑测试 < 单测 fake GL < 本机 headless Chromium WebGL2 < 目标真机 / Android WebView / iOS Safari / 微信小游戏真机`。Headless 浏览器只算 CI 模拟，不能代替真机；SwiftShader 只能证明软件语义，不能作性能或驱动证据。
+- **WebGL2 平台硬限制（核验 2026-12-16）**：vertex attribute stride 上限 **255 字节**（按引擎 4 字节对齐后有效 **252**）；`MAX_VERTEX_ATTRIB_STRIDE`（0x82E5）不是 WebGL2 的 getParameter 查询项，查询会产生 `INVALID_ENUM`。另：对 `FLOAT` 属性，stride 必须是数据类型大小（4 字节）的倍数，因此 `stride=255` 实际返回 `INVALID_OPERATION`（不是 `NO_ERROR`）；`stride=256` 超出上限返回 `INVALID_VALUE`；`stride=252` 正常。来源：[Khronos WebGL 2.0 spec §Vertex Attribute Data Stride](https://registry.khronos.org/webgl/specs/latest/2.0/#VERTEX_STRIDE) 与 [WebGL Buffer Offset and Stride Requirements](https://registry.khronos.org/webgl/specs/latest/1.0/#BUFFER_OFFSET_AND_STRIDE)。本机 Chrome 159 headless（ANGLE Metal 与 SwiftShader 两种 renderer）逐项实测（2026-12-16）；limits 数值随驱动变化，不能当作平台常量。因此 WebGL2 的 `maxVertexBufferArrayStride` 报原始上限 255；Null 的 2048 只是 headless 夹具值。
+- **探测规则（G0/G2a）**：`EXT_color_buffer_float` → `floatRenderTarget`；`MAX_SAMPLES` → `msaa`（映射 1/2/4）；`MAX_DRAW_BUFFERS` → `mrt`（clamp 1..4，且与 `MAX_COLOR_ATTACHMENTS` 取 min）；WebGL2 核心 depth texture sampling = true；L2 五项、`asyncPipelineCompile`、`errorScope` 均为 false；`shaderLanguage = ['glsl-es-300']`；`extensions = []`（L3 注册表未建立）。`maxTextureDimension2D = MAX_TEXTURE_SIZE`、`maxVertexAttributes = MAX_VERTEX_ATTRIBS`、`maxVertexBuffers` 按 `MAX_VERTEX_ATTRIBS` 映射、`maxColorAttachments = MAX_COLOR_ATTACHMENTS`；`maxBindGroups = 4` 与 `maxBufferSize = 64MiB` 是引擎值，不是平台查询值。G2a 新增：`maxTextureImageUnits = min(MAX_VERTEX_TEXTURE_IMAGE_UNITS, MAX_TEXTURE_IMAGE_UNITS)`（每阶段保守值）、`maxCombinedTextureImageUnits`、`maxUniformBufferBindings`、`maxUniformBlockSize`、`maxVertexUniformBlocks`、`maxFragmentUniformBlocks`、`uniformBufferOffsetAlignment`、`maxAnisotropy`（`EXT_texture_filter_anisotropic` 存在时读 `MAX_TEXTURE_MAX_ANISOTROPY_EXT`，否则 1）。规范最小值回退：16 / 32 / 24 / 16384 / 12 / 12 / 256；均需以 WebGL2/GLES 3.0 表为准。两个 probe 在 context 已丢失时抛 `INVALID_STATE`，不查询、不消费 GL 错误队列；仍不查询 `MAX_VERTEX_ATTRIB_STRIDE`、不调用 `getError`。
+- **Capability 求交（G2a 契约）**：`probeWebGL2Capabilities` 返回 **WebGL2 平台事实**，不能直接作为 `GraphicsDevice.caps`。设备创建时使用 `resolveWebGL2DeviceCapabilities(platformCaps, implemented = WEBGL2_L0_IMPLEMENTED_CAPABILITIES)`，即 `intersectGraphicsCapabilities(platform, implemented)`（boolean 取 AND、`msaa`/`mrt` 取 min、`shaderLanguage`/`extensions` 取交集）。当前 L0 已实现 profile 只声明 L0：即使平台检测出 L1，L0 设备的 `featureLevel` 仍为 0。后端的 `device.caps` 永远只描述已实现能力。
+- **WebGL2 L0 绑定分配策略（G2 契约，G2b/G2c 实现）**：在管线创建时根据 `PipelineDesc.bindGroupLayouts` 与两个阶段的 `ShaderBindingMeta` 计算 BindingPlan：
+  - 每个唯一的 `(group, binding)` uniform buffer 条目分配一个 UBO binding point；同一 block 被 vertex/fragment 共用时映射到同一点；按 `maxUniformBufferBindings`、`maxVertexUniformBlocks`、`maxFragmentUniformBlocks`、`maxUniformBlockSize` 校验；BindGroup 的 buffer offset 必须满足 `uniformBufferOffsetAlignment`。
+  - 每个唯一的 `(group, binding)` 纹理条目分配一个 texture unit；对应的 sampler entry 绑定到同一 unit；按每阶段 `maxTextureImageUnits` 与合计 `maxCombinedTextureImageUnits` 校验。meta 中的 group 必须与 `bindGroupLayouts[index]` 的槽位一致，阶段可见性必须覆盖使用该条目的 stage；layout 中未被 shader 引用的额外条目可存在，但不会绑定。
+  - 绑定计划的纹理单元 / UBO 点是 **pipeline 作用域**，不是跨管线全局状态；每次 draw 由当前 BindGroup 的句柄重新解析资源（因此目标 `colorTexture` resize 后逻辑句柄稳定，但原生绑定必须按当前纹理对象重建；WebGPU 后端需重建原生 bind group）。
+- **baseVertex / firstInstance（G2 契约，G2c 实现）**：WebGL2/GLES 3.0 没有原生 base instance / base vertex。后端对非负值采用仿真：`baseVertex` 加到每个 per-vertex attribute pointer 的偏移（`baseVertex * arrayStride`，仅 indexed draw），`firstInstance` 加到每个 per-instance attribute pointer 的偏移（`firstInstance * arrayStride`）；负值由 API/Null 契约拒绝。该仿真必须在 fake GL 调用序与真实浏览器测试中覆盖；Null 接受非负值的边界测试不能替代该实现。
+- **anisotropy / context loss（G2 契约）**：`maxAnisotropy` 由 Capability/limits 探测；`createSampler` 请求超过上限返回 `CAPABILITY_UNAVAILABLE`，不得静默 clamp；WebGL2 后端在扩展可用时用 `samplerParameterf(TEXTURE_MAX_ANISOTROPY_EXT, …)` 实现。context 已丢失时两个 probe 抛 `INVALID_STATE`；设备的 context loss/restore 事件与重建入口留待 G2d/G3。
+- **本机 spike（2026-12-15 initial / 2026-12-16 limits+stride）**：`tools/spikes/webgl2-smoke/README.md` 记录 Chrome 159 headless 实测：WebGL2 context 可用、clear + `readPixels` 精确通过、naga 生成的 vertex/fragment GLSL 编译链接通过；2026-12-16 增加可复现的 `page.webgl2.limits` / `caps` / `stride` JSON 字段（13 个 `getParameter`、扩展、stride 252/255/256 错误码）。宿主 GPU 与 SwiftShader 的 limits 不同，均只属证据等级 2（CI 模拟）。尚未覆盖 FBO RenderTarget、draw、UBO/sampler 实际绑定、Blend/深度/MSAA、golden image 与真机。
