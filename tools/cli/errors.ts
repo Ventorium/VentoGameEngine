@@ -61,13 +61,27 @@ export function internalErrors(error: unknown): readonly ProjectError[] {
   ];
 }
 
+/**
+ * 错误渲染所需的最小形状。
+ *
+ * `ProjectError`（agent-sdk）与 `ValidationIssue`（Validator）都满足它；
+ * 输出层只认这个结构，避免把某个包的具体类型泄漏进 CLI 输出层。
+ */
+export interface ErrorLike {
+  readonly code: string;
+  readonly path: string;
+  readonly pointer: string;
+  readonly message: string;
+  readonly hint?: string;
+}
+
 /** 失败结果的退出码：含 `INTERNAL_ERROR` → 3，否则 1。 */
-export function exitCodeOfErrors(errors: readonly ProjectError[]): ExitCode {
+export function exitCodeOfErrors(errors: readonly ErrorLike[]): ExitCode {
   return errors.some((error) => error.code === 'INTERNAL_ERROR') ? 3 : 1;
 }
 
 /** 把一条结构化错误渲染成人类可读的多行文本（含路径、原因、修复提示）。 */
-export function renderError(error: ProjectError): readonly string[] {
+export function renderError(error: ErrorLike): readonly string[] {
   const location = [error.path === '' ? '' : error.path, error.pointer === '' ? '' : error.pointer]
     .filter((part) => part !== '')
     .join(' ');

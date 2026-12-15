@@ -33,25 +33,27 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **Engine**（GameLoop 固定步进 + 可变渲染步进 + 最大帧间隔钳制 + 暂停恢复 + 帧率统计；SceneManager）
 - [x] Project Schema（`specs/` 8 份 JSON Schema，draft 2020-12；见 [ADR-0014](adr/0014-schema-foundation.md)）
 - [x] Schema → TS 类型生成脚本（`tools/gen-schema-types.ts`，零依赖，`--check` 卡 CI）
-- [ ] **项目结构约定落地**：`vento init` 生成强制目录（待 Project API）；规范化 JSON 序列化器与 UID ↔ path 映射**已完成**（[ADR-0010](adr/0010-project-structure-convention.md)、[ADR-0014](adr/0014-schema-foundation.md)）
-- [ ] Project API（`packages/agent-sdk`）
-- [ ] Project Validator（含 UID/path 一致性、脚本平台 API 静态检查）
+- [x] **项目结构约定落地**：`vento init` 生成强制目录；规范化 JSON 序列化器与 UID ↔ path 映射（[ADR-0010](adr/0010-project-structure-convention.md)、[ADR-0014](adr/0014-schema-foundation.md)）
+- [x] Project API（`packages/agent-sdk`：加载 / 事务 / 原子写入 / 操作日志 / 回滚 / 项目级操作 / 场景实体组件操作）
+- [x] Project Validator（11 项检查落地；5 项显式报告 skipped；零写入）
 - [x] **Platform Services 接口定义**（`packages/platform-services`：仅 TypeScript 类型 + Capability 类型 + 统一错误码，**无实现**；见 [ADR-0013](adr/0013-commercialization-interface-only.md)）
-- [ ] CLI（`vento init` / `inspect` / `validate` / `get-schema` / `fmt` / `fix-refs`）
-- [ ] MCP 基础服务（project.* / scene.* / entity.* / component.*）
+- [x] CLI（`tools/cli/`：18 个命令，`--json` + 退出码 0/1/2/3，端到端测试 10 项）
+- [ ] ~~MCP 基础服务（project.* / scene.* / entity.* / component.*）~~ → **移出 P0，推迟到 CLI 稳定之后**（2026-12-15 决议，见下）
 
 验收：
 
-- [ ] `vento init` 能创建合法项目骨架（符合强制目录约定）
-- [ ] `vento validate` 能发现 Schema 违规、UID/path 不一致、资源引用缺失、脚本平台 API 违规，错误信息含路径与修复提示
-- [ ] `vento inspect --json` 输出机器可读的项目结构
-- [ ] MCP 工具能完成"创建场景 → 添加实体 → 添加组件 → 校验"闭环
+- [x] `vento init` 能创建合法项目骨架（符合强制目录约定）
+- [x] `vento validate` 能发现 Schema 违规、UID/path 不一致、资源引用缺失、脚本平台 API 违规，错误信息含路径与修复提示
+- [x] `vento inspect --json` 输出机器可读的项目结构
+- [x] CLI 完成"创建场景 → 添加实体 → 添加组件 → 校验 → 回滚"闭环（端到端测试通过）；MCP 同款闭环移出 P0
 - [x] **Headless 引擎能跑完整帧循环：创建场景 → 添加实体 → 固定步进推进 → 序列化回写 → 再次加载结果一致**（`bun run example:headless` + 85 个测试全绿）
-- [ ] 所有命令在无 GPU 环境可运行
+- [x] 所有命令在无 GPU 环境可运行（`bun test` 386 passed / 0 failed）
 
 > P0 **不碰渲染**，纯 Node/Bun 可跑通并测试。风险最低，且立刻验证核心定位。
 >
 > **商业化能力（广告 / 账号 / 支付 / 渠道）不在 P0 落实现**——见 [ADR-0013](adr/0013-commercialization-interface-only.md)。Channel 维度、`mock` 渠道、AdState、奖励风控、`gameplay-state` 全部推迟到 P4/P5。
+>
+> **MCP 推迟（2026-12-15 决议）**：MCP Server 不纳入第一阶段。理由：CLI 与 MCP 是同一套 Project API 的两种外壳，CLI 更简单、验证成本低，先让 CLI 稳定并跑通端到端闭环，MCP 随后作为薄封装补上即可（红线 3：不得各自实现场景操作逻辑）。第一阶段以 CLI 为 Agent 的唯一交互面；MCP 的工具清单与约束保留在 [06-agent-api.md §3](architecture/06-agent-api.md#3-mcp-工具)，实施时机另定。
 
 ### P1 — 最小可运行 2D Runtime ⬜
 

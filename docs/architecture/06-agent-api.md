@@ -200,7 +200,11 @@ export interface ProjectApi {
 
 ## 3. MCP 工具
 
-### 3.1 第一阶段工具清单
+> **实施时机（2026-12-15 决议）：推迟到 CLI 稳定之后，不纳入第一阶段。**
+> CLI 与 MCP 是同一套 Project API 的两种外壳；CLI 更简单、验证成本低，先让 CLI 跑通端到端闭环，MCP 随后作为薄封装补上。本节描述 MCP 就绪后的目标形态与约束，不代表当前阶段已实现。
+> 当前阶段 Agent 的唯一交互面是 [§4 CLI](#4-cli)。
+
+### 3.1 目标工具清单（推迟实施）
 
 | 分类 | 工具 |
 |---|---|
@@ -250,14 +254,20 @@ vento fmt                  # 规范化 JSON
 vento fix-refs             # 修复 UID/path 不一致
 vento diff                 # 未提交修改
 vento rollback             # 按 operationId 回滚
+vento log                  # 列出操作日志（operationId / kind / changedFiles）
+vento components           # 列出已注册组件及 JSON Schema
+vento scene create|inspect|update <sceneId>       # 场景
+vento entity add|remove|update <sceneId> <entityId>  # 实体
+vento component add|update|remove <sceneId> <entityId> <type>  # 组件
 vento assets               # 资源列表/搜索/导入/移动
 vento bundles              # 资源分组与远程包
 vento services             # 平台服务声明与能力检查
 vento run                  # 运行游戏（--headless / --render）
 vento test                 # 运行测试（headless 逻辑测试）
 vento screenshot           # 截图（需渲染模式）
-vento mcp                  # 启动 MCP Server
 ```
+
+> P0 已落地的命令：`init` / `inspect` / `validate` / `get-schema` / `fmt` / `fix-refs` / `rollback` / `log` / `components` / `scene create|inspect|update` / `entity add|remove|update` / `component add|update|remove`。其余命令（`dev` / `build` / `diff` / `assets` / `bundles` / `services` / `run` / `test` / `screenshot`）依赖 P1+ 能力。`vento mcp` 推迟到 CLI 稳定之后（见 §3 决议）。
 
 要求：
 
