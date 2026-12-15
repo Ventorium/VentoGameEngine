@@ -183,25 +183,40 @@ my-game/
 
 ```ts
 // scripts/components/health.ts
-import { defineComponent } from '@ventogame/core';
+import { defineComponent } from '@ventogame/scene';
 
 export default defineComponent({
-  name: 'health',
+  // 组件类型标识 = 场景 JSON 里 `components` 的键名，必须唯一
+  type: 'health',
 
-  // ── 可编辑契约：唯一事实来源 ──
-  // 自动派生：JSON Schema（校验）· TS 类型 · Inspector 面板 · MCP component.get_schema · 存档序列化
+  // ── 可编辑契约：唯一事实来源（必须是 JSON Schema 节点形态）──
+  // 自动派生：Validator 校验 · MCP component.get_schema · Inspector 面板 · 存档序列化
   schema: {
-    max:     { type: 'number', default: 100, min: 1 },
-    regen:   { type: 'number', default: 0 },
-    onDeath: { type: 'string', default: '' },      // 事件名
+    type: 'object',
+    properties: {
+      max:     { type: 'number', minimum: 1, default: 100 },
+      regen:   { type: 'number', default: 0 },
+      onDeath: { type: 'string', default: '' },      // 事件名
+    },
+    required: ['max'],
   },
 
+  // ── 默认值：key 必须 ⊆ schema.properties，且值必须通过 schema 校验 ──
+  defaults: { max: 100, regen: 0, onDeath: '' },
+
   // ── 实现：编辑器与 AI 不需要理解 ──
-  onAttach(entity) { /* ... */ },
-  onUpdate(dt, entity) { /* ... */ },
-  onDetach(entity) { /* ... */ },
+  hooks: {
+    onAttach(ctx, props) { /* ... */ },
+    onUpdate(ctx, props, dtMs) { /* ... */ },
+    onDetach(ctx, props) { /* ... */ },
+  },
 });
 ```
+
+> 2026-12-15 修正：本节早期示例与 `packages/scene` 的实际 API 不一致（导入路径写成 `@ventogame/core`、
+> 字段名写成 `name` 而非 `type`、`schema` 写成「字段名 → 字段 Schema」简写、缺 `defaults`、钩子直接挂在顶层）。
+> 上述示例已按 `defineComponent({ type, schema, defaults, hooks })` 的真实签名改写 —— 文档是 AI 的事实来源，
+> 示例漂移会直接让 AI 生成非法组件。
 
 规则：
 
@@ -209,6 +224,15 @@ export default defineComponent({
 - 不在 `schema` 里的内部状态**不允许被场景文件引用，也不参与序列化**。
 - 运行时动态添加的组件同样受 Schema 约束。
 - 组件注册时校验 schema 与实现的一致性（序列化结果里出现 schema 外的字段即报错）。
+
+**工具链实现事实（P0 切片 C2，`packages/agent-sdk/src/components/`）：**
+
+- 组件定义按**结构**识别（`type` + `schema` + `defaults`），工具链不 import `@ventogame/scene` / `core`。
+- `schema` 必须是 **JSON Schema 节点**（字段写在 `properties` 里）：先通过 `specs/component-schema.schema.json` 元 Schema 校验，再由 agent-sdk 校验器编译。**「字段名 → 字段 Schema」的简写形态不被工具链接受**（与 `packages/scene` 的 `JsonSchema` 接口及元 Schema 冲突），违反时报 `SCHEMA_VIOLATION` 并提示改写为 `{ type: 'object', properties: { ... } }`。
+- 工具链对**未显式声明 `additionalProperties` 的对象节点一律注入 `false`**（根节点永远按对象处理）：场景实例里出现 schema 未声明的字段即 `SCHEMA_VIOLATION`，不静默丢弃。
+- `resolveProps(type, raw)` 按 schema 的 `default` 补齐缺省字段（**不覆盖**已有值；缺省且无 `default` 的对象字段不会被凭空创建）。
+- `checkDefinition(type)` 检查：`defaults` 的 key ⊆ schema `properties`、`defaults` 的值通过 schema 校验；带自定义 `serialize` / `deserialize` 时做一次 `serialize(deserialize(props))` 往返，结果出现 schema 外的字段即 `VALIDATION_FAILED`。
+- 加载方式：`scripts/components/*.ts`（**不递归**、跳过 `.d.ts`）经 Bun 动态 import。目录不存在 = 合法零组件；import 抛错 / 导出不是组件定义 → `VALIDATION_FAILED`；同一 `type` 声明两次 → `ID_CONFLICT`。加载器可用 `importModule` 注入（宿主环境无法解析 `@ventogame/*` 时的逃生口）。
 
 ### 7.2 资源数据
 
@@ -237,6 +261,14 @@ export default defineComponent({
 - **禁止出现平台专有 API**（`wx.*` / `tt.*` / `document.*` / `window.*`）。`vento validate` 静态检查，违规直接报错。
 - 只能依赖：Runtime Core 公开 API、Platform Services 接口、项目内其他脚本。
 - **不得直接读写项目文件**（那是 Project API 的职责）。
+
+**工具链实现事实（P0 切片 C2，`packages/agent-sdk/src/scripts/`）：**
+
+- `scanScript(source, { path })` / `scanScriptTree(root)` 做静态检查，**零第三方解析库**（无 typescript / acorn / esbuild）：用轻量词法扫描器挖空注释 / 字符串 / 模板字面量 / 正则字面量后再匹配，因此注释与字符串里的 `wx.` / `document.` 不误报。
+- 检测项（全部是**错误**，统一 `VALIDATION_FAILED`）：平台专有 API（`wx.` / `tt.` / `document.` / `window.`，含 `globalThis.*` 形式）、动态代码（`eval(` / `new Function(` / 字符串定时器）、CommonJS（`require(` / `module.exports`）、`fs` / `node:fs` / `fs/promises` 的 import / require / 动态 import。
+- issue 带文件路径 + 行号 + 列号（按 Unicode 码点）+ 违规片段 + hint，按源码位置排序。
+- `scanScriptTree` 递归扫描 `.ts`，忽略 `node_modules` 与 `.d.ts`；TODO 密度 / 文件过大是**警告**且默认关闭（`includeWarnings: true` 才产出）。
+- 已知局限：除号与正则字面量的区分是启发式（按上一个有效 token 判断）；不做完整语法分析。
 
 ## 8. 资源分组与远程包
 
