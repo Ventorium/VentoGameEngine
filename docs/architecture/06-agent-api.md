@@ -1,0 +1,247 @@
+# 06 — Agent 开发接口
+
+> 状态：已生效 ｜ 更新日期：2026-12-15
+> 对应决策：[ADR-0005](../adr/0005-json-schema-single-source.md)、[ADR-0006](../adr/0006-headless-logic-simulation.md)、[ADR-0009](../adr/0009-platform-services-layer.md)、[ADR-0010](../adr/0010-project-structure-convention.md)
+
+## 1. 强制架构原则
+
+**编辑器和 MCP/CLI 不允许分别实现一套场景操作逻辑。**
+
+```text
+        ┌──────────┐   ┌──────────┐   ┌──────────┐
+        │   CLI    │   │   MCP    │   │  Studio  │
+        │ (主工作面)│   │          │   │ (UI 封装)│
+        └────┬─────┘   └────┬─────┘   └────┬─────┘
+             └──────────────┼──────────────┘
+                            ▼
+                   ┌──────────────────┐
+                   │   Project API    │  ← 唯一修改通道
+                   └────────┬─────────┘
+                            ▼
+              ┌───────────────────────────┐
+              │ Schema 校验 → 依赖分析     │
+              │ → 操作日志 → 原子写入      │
+              └───────────────────────────┘
+```
+
+三者共用 `packages/agent-sdk` 暴露的 Project API。任何绕过它直接改文件的实现都违反 AGENTS.md 红线第 3 条。
+
+**优先级顺序（明确）：**
+
+1. **Project API**（唯一事实来源，先做）
+2. **CLI**（Agent 的主要工作面，必须能独立完成全部开发工作：创建、修改、校验、运行、截图、测试、构建）
+3. **MCP Server**（把同一套能力暴露给 MCP 客户端）
+4. **Studio**（最后做，且只是 Project API + Debug API 的 UI 封装）
+
+**Studio 的每个操作都必须能对应到一条 CLI 命令或一个 Project API 调用。** 如果某个能力只能在 Studio 里做，说明 Project API 有缺口，必须先补 API。
+
+## 2. Project API
+
+```ts
+export interface ProjectApi {
+  // 项目
+  init(options: InitOptions): Promise<OperationResult>;      // 生成强制目录结构（ADR-0010）
+  inspect(): Promise<ProjectSummary>;
+  getSchema(kind: SchemaKind, name?: string): Promise<JsonSchema>;
+  validate(): Promise<ValidationResult>;
+  format(): Promise<OperationResult>;                        // 规范化 JSON
+  fixRefs(): Promise<OperationResult>;                       // 修复 UID/path 不一致
+  diff(): Promise<ProjectDiff>;
+  rollback(operationId: string): Promise<OperationResult>;
+
+  // 场景
+  createScene(spec: SceneSpec): Promise<OperationResult>;
+  inspectScene(id: string): Promise<SceneDetail>;
+  updateScene(id: string, patch: JsonPatch): Promise<OperationResult>;
+  addEntity(sceneId: string, entity: EntitySpec): Promise<OperationResult>;
+  removeEntity(sceneId: string, entityId: string): Promise<OperationResult>;
+
+  // 组件
+  listComponents(): Promise<ComponentInfo[]>;
+  addComponent(sceneId: string, entityId: string, type: string, props: unknown): Promise<OperationResult>;
+  updateComponent(sceneId: string, entityId: string, type: string, patch: JsonPatch): Promise<OperationResult>;
+  removeComponent(sceneId: string, entityId: string, type: string): Promise<OperationResult>;
+
+  // 资源
+  searchAssets(query: AssetQuery): Promise<AssetInfo[]>;
+  inspectAsset(id: string): Promise<AssetDetail>;
+  importAsset(source: string, options?: ImportOptions): Promise<OperationResult>;
+  moveAsset(id: string, newPath: string): Promise<OperationResult>;   // 自动修复引用
+  validateAssets(): Promise<ValidationResult>;
+  planPreload(sceneId: string): Promise<PreloadPlan>;
+  listBundles(): Promise<BundleInfo[]>;
+  planRemotePacks(): Promise<RemotePackPlan>;
+
+  // 环境
+  inspectEnvironment(sceneId: string): Promise<EnvironmentState>;
+  configureEnvironment(sceneId: string, config: EnvironmentConfig): Promise<OperationResult>;
+  setTime(sceneId: string, time: string): Promise<OperationResult>;
+  setWeather(sceneId: string, weather: WeatherConfig): Promise<OperationResult>;
+
+  // 平台服务（ADR-0009）
+  inspectServices(): Promise<ServiceDeclaration>;           // 项目声明依赖的服务与点位
+  inspectPlatformCapabilities(platform: PlatformType): Promise<PlatformCapabilities>;
+  validateServices(platform: PlatformType): Promise<ValidationResult>;  // 该平台是否满足声明
+
+  // 构建
+  validateBuild(platform: PlatformType): Promise<ValidationResult>;
+  exportBuild(platform: PlatformType, options?: BuildOptions): Promise<BuildResult>;
+
+  // 事务
+  beginTransaction(): Transaction;
+}
+```
+
+### 2.1 事务与回滚
+
+需求要求"支持必要的事务和回滚"。实现方式：
+
+- **写时复制 + 原子替换**：修改先在内存中的项目副本上进行，全部校验通过后一次性写盘（临时文件 + rename）。
+- 每个 `OperationResult` 记录：`before`（修改前状态摘要）、`after`（修改后状态摘要）、`operationId`。
+- `OperationLog` 追加写入，支持按 `operationId` 回滚。
+- 校验失败时**不产生任何磁盘写入**。
+
+### 2.2 统一错误码
+
+| 错误码 | 含义 |
+|---|---|
+| `SCHEMA_VIOLATION` | 数据不符合 Schema |
+| `ASSET_NOT_FOUND` | 引用的资源不存在 |
+| `ENTITY_NOT_FOUND` | 实体不存在 |
+| `COMPONENT_NOT_FOUND` | 组件类型未注册 |
+| `ID_CONFLICT` | ID 重复 |
+| `VERSION_MISMATCH` | 项目版本不受支持，需迁移 |
+| `CAPABILITY_UNAVAILABLE` | 当前平台/模式不支持该能力 |
+| `VALIDATION_FAILED` | 语义校验失败（引用、依赖、范围） |
+| `IO_ERROR` | 文件读写失败 |
+| `INTERNAL_ERROR` | 未预期错误 |
+
+错误返回格式（对 AI 友好）：
+
+```json
+{
+  "ok": false,
+  "errors": [
+    {
+      "code": "ASSET_NOT_FOUND",
+      "path": "/entities/0/components/sprite/asset",
+      "message": "asset 'characters/plyer' not found",
+      "hint": "did you mean 'characters/player'? run `vento assets` to list"
+    }
+  ]
+}
+```
+
+## 3. MCP 工具
+
+### 3.1 第一阶段工具清单
+
+| 分类 | 工具 |
+|---|---|
+| Project | `project.init` `project.inspect` `project.validate` `project.get_schema` `project.diff` `project.rollback` `project.format` `project.fix_refs` |
+| Scene | `scene.create` `scene.inspect` `scene.update` `scene.add_entity` `scene.remove_entity` `scene.validate` |
+| Entity | `entity.create` `entity.inspect` `entity.update` `entity.remove` |
+| Component | `component.list` `component.add` `component.update` `component.remove` `component.get_schema` |
+| Asset | `asset.search` `asset.inspect` `asset.import` `asset.move` `asset.validate` `asset.preload_plan` `asset.bundles` `asset.remote_packs` |
+| Environment | `environment.inspect` `environment.configure` `environment.set_time` `environment.set_weather` |
+| Platform | `platform.capabilities` `services.inspect` `services.validate` |
+| Game Runtime | `game.run` `game.pause` `game.resume` `game.step` `game.stop` `game.screenshot` `game.get_errors` `game.get_performance` `game.get_capabilities` `game.inspect_entity` `game.assert` |
+| Build | `build.validate` `build.preview` `build.export` |
+
+### 3.2 每个工具必须具备
+
+- 明确的参数 Schema（JSON Schema）
+- 明确的返回值 Schema
+- 统一错误码
+- 权限控制（写操作与读操作区分；破坏性操作需显式确认）
+- 参数验证
+- 操作日志
+- 修改前后状态记录
+
+### 3.3 补充工具（对原始方案的补强）
+
+| 工具 | 理由 |
+|---|---|
+| `game.run { mode: 'headless' }` | 无 GPU 环境验证逻辑（[ADR-0006](../adr/0006-headless-logic-simulation.md)） |
+| `game.assert` | 对运行态做断言，AI 可自动验证预期 |
+| `game.get_capabilities` | 读取图形后端 / Feature Level / 平台服务能力（[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0009](../adr/0009-platform-services-layer.md)） |
+| `project.diff` | 查看当前未提交修改，AI 自查 |
+| `project.rollback` | 按 operationId 回滚 |
+| `project.format` / `project.fix_refs` | 规范化 JSON 与 UID/path 修复（[ADR-0010](../adr/0010-project-structure-convention.md)） |
+| `asset.memory_estimate` | 资源内存估算，用于预算规划 |
+| `asset.remote_packs` | 远程资源包规划（包体限制下必需） |
+| `text.inspect` | 文本渲染能力与字体覆盖检查（见审视报告 §4.1） |
+
+## 4. CLI
+
+```bash
+vento init                 # 创建项目骨架（强制目录结构）
+vento dev                  # 启动开发服务器 + 预览
+vento build                # 构建（--platform web|android|wechat|douyin）
+vento validate             # Schema + 语义 + 平台能力校验（--platform）
+vento inspect              # 项目结构
+vento fmt                  # 规范化 JSON
+vento fix-refs             # 修复 UID/path 不一致
+vento diff                 # 未提交修改
+vento rollback             # 按 operationId 回滚
+vento assets               # 资源列表/搜索/导入/移动
+vento bundles              # 资源分组与远程包
+vento services             # 平台服务声明与能力检查
+vento run                  # 运行游戏（--headless / --render）
+vento test                 # 运行测试（headless 逻辑测试）
+vento screenshot           # 截图（需渲染模式）
+vento mcp                  # 启动 MCP Server
+```
+
+要求：
+
+- **所有命令支持 `--json`** 输出机器可读结果。
+- **CLI 必须能独立完成全部开发工作**（创建 → 修改 → 校验 → 运行 → 截图 → 测试 → 构建）。任何只能在 Studio 里做的操作都视为 Project API 缺口。
+- 错误信息必须清晰，含路径、原因、修复提示。
+- 退出码语义明确：`0` 成功，`1` 校验失败，`2` 用法错误，`3` 内部错误。
+- 适合在终端环境中被 AI 调用（无交互、无 TTY 依赖）。
+
+## 5. 运行态控制
+
+```ts
+game.run({ mode: 'headless' | 'render', scene?: string, seed?: number });
+game.step({ frames: number });          // 推进 N 个固定步长
+game.pause(); game.resume(); game.stop();
+game.inspectEntity({ id: string });     // 运行态快照
+game.getErrors(); game.getPerformance();
+game.screenshot({ target?: RenderTargetId });
+```
+
+- `seed` 保证**确定性**：同种子 + 同输入 → 同结果，便于 AI 复现问题。
+- `game.step` 是回合制验证的核心：AI 可以逐步推进战斗状态机并断言。
+- Headless 模式下 `game.screenshot` 返回 `CAPABILITY_UNAVAILABLE`，不返回空图。
+
+## 6. Studio 与 MCP/CLI 的关系
+
+**Studio 是 Project API + Debug API 的 UI 封装，优先级排在 CLI 与 MCP 之后。**
+
+第一阶段形态是轻量 Web DevTools：
+
+```text
+Toolbar: Run / Pause / Stop / Screenshot
+├─ Hierarchy（Entity Tree）
+├─ Scene View（Game Preview）
+├─ Inspector（Properties / Components）
+└─ Console / Errors / Performance / Memory
+```
+
+- Studio 的**写操作**全部走 Project API（与 MCP/CLI 同一条路）。
+- Studio 的**运行态读取**走 Debug API（只读探针），不回写项目描述。
+- 场景热更新：Project API 写入 → Dev Server 推送 → 运行时重载受影响部分。
+- **约束：Studio 的每个功能都必须对应一条 CLI 命令或一个 Project API 调用。** 出现"只能在 Studio 里做"的能力，先补 API 再做 UI。
+- 后续的可视化编辑能力（地图/动画/材质/剧情编辑）同样遵循这条约束：先有 API 与 CLI，再有 UI。
+
+## 7. 禁止事项
+
+- 禁止 MCP/CLI 与 Studio 各自实现场景操作。
+- 禁止绕过 Project API 直接改项目文件。
+- 禁止工具在校验失败时产生部分写入。
+- 禁止返回无法解析的错误信息。
+- 禁止 `game.screenshot` 在不支持时静默返回空结果。
+- 禁止在 Studio 里实现 Project API 没有的能力（先补 API）。
+- 禁止把平台服务逻辑写进 Project API（服务属于 Platform Services，API 只做声明与能力校验）。

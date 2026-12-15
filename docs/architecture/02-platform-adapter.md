@@ -1,0 +1,212 @@
+# 02 — 平台适配层
+
+> 状态：已生效 ｜ 更新日期：2026-12-15
+> 关联：[platform/](../platform/)、[ADR-0007](../adr/0007-unified-renderer-multi-backend.md)、[ADR-0009](../adr/0009-platform-services-layer.md)、[07-graphics-abstraction.md](07-graphics-abstraction.md)、[08-platform-services.md](08-platform-services.md)
+
+## 1. 原则
+
+1. **不把 DOM 当作平台通用能力。** 小游戏没有 DOM/BOM（iOS = JavaScriptCore，Android = V8）。
+2. **不要求小游戏提供完整浏览器 API。**
+3. **不为了接口统一而伪造平台不具备的能力。** 用 Capability 表达缺失。
+4. 输入、音频、文件、网络、图形上下文**分别抽象**，不合并成一个大而全的平台对象。
+5. 业务代码不得直接引用 `wx.*` / `tt.*` / `document.*`。
+6. **本层只管运行时基础设施。** 平台级业务能力（广告/账号/支付/更新/合规/远程资源/社交/埋点）属于 **Platform Services**（见 [08](08-platform-services.md)）。
+
+## 2. 接口划分
+
+```ts
+export interface Platform {
+  readonly type: PlatformType;              // 'browser' | 'android-webview' | 'wechat' | 'douyin' | 'headless'
+  readonly capabilities: PlatformCapabilities;
+  readonly info: PlatformInfo;
+
+  readonly graphics: GraphicsPlatform;      // Canvas / GPU 上下文
+  readonly net: NetworkPlatform;
+  readonly fs: FilePlatform;
+  readonly storage: StoragePlatform;
+  readonly audio: AudioPlatform;
+  readonly input: InputPlatform;
+  readonly lifecycle: LifecyclePlatform;
+  readonly frame: FramePlatform;            // 帧调度（rAF 抽象）
+  readonly clock: ClockPlatform;
+
+  /** 平台服务：账号/广告/支付/更新/远程资源/合规/社交/埋点（见 08） */
+  readonly services: PlatformServices;
+  /** 平台专属扩展。类型上限定平台，业务必须显式 opt-in 并先做能力检查。 */
+  readonly extensions: PlatformExtensions;
+}
+```
+
+### 2.1 GraphicsPlatform
+
+```ts
+export interface GraphicsPlatform {
+  /** 获取上屏 Canvas。**全局唯一**，实现必须缓存。 */
+  getScreenCanvas(): CanvasLike;
+  /** 创建离屏 Canvas（仅用作 Canvas 2D 纹理上传源）。 */
+  createCanvas(width: number, height: number): CanvasLike;
+  /** 创建图片对象。 */
+  createImage(): ImageLike;
+
+  /** 探测 GPU 入口（navigator.gpu / wx.getGPU()）。不支持返回 null。 */
+  probeGPU(): GPUEntryLike | null;
+  /** 创建图形上下文。preferred 为 'webgpu' | 'webgl2'，失败返回 null 由上层降级。 */
+  createGraphicsContext(
+    canvas: CanvasLike,
+    preferred: 'webgpu' | 'webgl2',
+    options: GraphicsContextOptions,
+  ): GraphicsContextLike | null;
+
+  /** 屏幕信息：尺寸、DPR、安全区、朝向。 */
+  getScreenInfo(): ScreenInfo;
+}
+```
+
+> **关键约束（微信小游戏）**：`wx.createCanvas()` 首次调用返回唯一上屏画布，之后调用均为离屏画布。因此 `getScreenCanvas()` 必须在初始化时调用一次并缓存；`createCanvas()` 用于离屏 Canvas 2D 光栅化。渲染离屏一律走 `TextureRenderTarget`（FBO / GPUTexture），不依赖离屏 Canvas（见 [01](01-render-target.md)）。
+>
+> **后端降级约束**：同一个 Canvas 上 `getContext('webgpu')` 与 `getContext('webgl')` 不能共存（微信小游戏已核验）。因此后端降级必须**重建上下文并重新创建所有 GPU 资源**，不能运行时热切换。后端选择流程见 [07](07-graphics-abstraction.md) §4。
+>
+> **WebGPU 能力不假定**：MRT、异步管线编译、`importExternalTexture`、`timestampWrites`、`popErrorScope` 在微信小游戏上均不可用，必须通过 Capability 探测（见 [ADR-0007](../adr/0007-unified-renderer-multi-backend.md) §5）。
+
+### 2.2 AudioPlatform（双轨）
+
+微信小游戏提供两种音频能力，能力与代价不同，必须分轨抽象：
+
+```ts
+export interface AudioPlatform {
+  /** 流式播放：适合 BGM / 长音频。性能较低但不占内存。 */
+  createStreamPlayer(): AudioStreamPlayer;
+  /** 缓冲播放：适合短音效。性能好但占内存。 */
+  createBufferPlayer(): AudioBufferPlayer;
+  /** 解码音频数据为 AudioBuffer。 */
+  decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike>;
+  readonly maxConcurrentVoices: number;
+}
+```
+
+平台约束（微信小游戏，已核验）：
+
+- Android 同时最多播放 **10 个**音频，超出部分有损处理 → 引擎侧实现 voice 池与优先级抢占。
+- iOS 高性能模式**不支持** `useWebAudioImplement` → 探测后降级到 InnerAudio。
+- iOS 17.5+ 高性能模式退后台回来**必须销毁重建** WebAudioContext → 由 AudioPlatform 内部处理，业务无感。
+- 基础库 ≥ 2.25.3 创建 WebAudioContext 后需主动 `resume()` 一次 → 内部处理。
+- 音频格式在 iOS / Android 支持不同 → Asset 导入时按平台校验。
+
+### 2.3 FilePlatform
+
+```ts
+export interface FilePlatform {
+  /** 代码包内文件：只读，路径不支持相对写法。 */
+  readPackageFile(path: string): Promise<ArrayBuffer>;
+  /** 本地用户文件：可读写。 */
+  readUserFile(path: string): Promise<ArrayBuffer>;
+  writeUserFile(path: string, data: ArrayBuffer): Promise<void>;
+  removeUserFile(path: string): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  /** 用户文件根目录（微信为 wx.env.USER_DATA_PATH）。 */
+  readonly userDataPath: string;
+  /** 存储配额（字节）与已用估算。 */
+  getQuota(): Promise<{ total: number; used: number }>;
+}
+```
+
+平台约束（微信小游戏，已核验）：
+
+- 代码包文件**只读**，运行时无法修改或删除。
+- 本地用户文件路径协议在 iOS/Android 为 `wxfile://`，开发者工具为 `http://` → **禁止硬编码完整路径**，一律用 `userDataPath` 拼接。
+- 本地临时文件不可持久（重启后不保证可用）→ 缓存必须显式转存为用户文件。
+- 本地缓存 + 用户文件合计 **200MB**（可申请提升至 1G）→ 纳入 Memory/Storage Budget。
+
+### 2.4 NetworkPlatform
+
+```ts
+export interface NetworkPlatform {
+  request(options: RequestOptions): Promise<ResponseLike>;
+  /** 分包下载（小游戏）。Web 返回 CAPABILITY_UNAVAILABLE。 */
+  loadPackage?(name: string, onProgress?: (p: Progress) => void): Promise<void>;
+  /** 分包预下载（仅下载不执行）。 */
+  preDownloadPackage?(name: string, onProgress?: (p: Progress) => void): Promise<void>;
+}
+```
+
+### 2.5 FramePlatform
+
+```ts
+export interface FramePlatform {
+  requestFrame(cb: (timeMs: number) => void): number;
+  cancelFrame(id: number): void;
+  /** 可选：锁帧（微信 wx.setPreferredFramesPerSecond）。 */
+  setPreferredFPS?(fps: number): void;
+}
+```
+
+**游戏逻辑不得直接依赖 `requestAnimationFrame`**，必须通过 `FramePlatform`。
+
+### 2.6 LifecyclePlatform
+
+```ts
+export interface LifecyclePlatform {
+  onShow(cb: () => void): Unsubscribe;
+  onHide(cb: () => void): Unsubscribe;
+  onAudioInterruptionEnd(cb: () => void): Unsubscribe;
+  onMemoryWarning?(cb: (level: MemoryWarningLevel) => void): Unsubscribe;
+  onResize(cb: (info: ScreenInfo) => void): Unsubscribe;
+}
+```
+
+## 3. Capability 探测
+
+```ts
+export interface PlatformCapabilities {
+  // ── 图形（详细定义见 07-graphics-abstraction.md §3.2） ──
+  webgpu: boolean;
+  webgl2: boolean;
+  graphics: GraphicsCapabilities;      // floatRenderTarget / mrt / compute / msaa / ...
+  featureLevel: FeatureLevel;          // 由 GraphicsCapabilities 推导，不由后端名推导
+
+  // ── 运行时 ──
+  offscreenCanvas: boolean;
+  wasm: boolean;
+  wasmFromBytes: boolean;              // 小游戏为 false：只支持 instantiate(path)
+  wasmBrotli: boolean;
+  wasmSimd: boolean;
+  worker: boolean;
+  subpackages: boolean;
+  webAudio: boolean;
+  streamAudio: boolean;
+  userFileSystem: boolean;
+  maxConcurrentVoices: number;
+  accurateGpuMemory: boolean;          // 几乎所有平台都为 false
+  accurateProcessMemory: boolean;
+
+  // ── 平台服务（详细定义见 08-platform-services.md） ──
+  services: ServiceCapabilities;       // account / ads / commerce / update / remote-assets / compliance / social
+}
+```
+
+规则：
+
+- Capability 为 `false` 时，调用对应能力必须返回 `CAPABILITY_UNAVAILABLE` 错误码，**不得静默降级**。
+- 需要降级的地方必须在**适配层内部**完成，并向运行时上报降级事件（例如 `AUDIO_BACKEND_DEGRADED`、`GRAPHICS_FEATURE_DEGRADED`）。
+- **不得伪造平台不具备的能力。** Web 没有平台激励视频广告，就让 Capability 为 `false`，不提供假实现。
+
+## 4. 各平台适配要点
+
+| 平台 | 关键点 |
+|---|---|
+| **Browser** | Canvas 由 DOM 创建；ESM；WebGPU 优先（`navigator.gpu`）降级 WebGL2；`WebAssembly.instantiateStreaming`；fetch；Web Audio；localStorage/IndexedDB。平台服务（账号/支付/广告）**需自建**，引擎只留接口 |
+| **Android WebView** | 第一阶段用 WebView 容器，与 Web 同构：WebGPU（WebView 121+，需真机实测）优先，WebGL2 降级。Kotlin 负责生命周期、全屏、屏幕方向、原生文件访问、本地缓存、JS Bridge。更新走 Play In-App Updates。**原生渲染后端（wgpu）仅在实测证明必要时启用**，见 [ADR-0011](../adr/0011-android-native-render-escalation.md) |
+| **微信小游戏** | 无 DOM；上屏 Canvas 唯一；WASM 只能 `instantiate(path)`；分包；音频双轨；iOS 高性能+ 模式 RGBA 约束；**WebGPU 仅 Android 且限制多（无 MRT 等）**；广告/登录/更新/开放数据域见 [08](08-platform-services.md)。详见 [platform/wechat-minigame.md](../platform/wechat-minigame.md) |
+| **抖音小游戏** | `tt.*` 前缀；无 DOM；分包键名与包体限制不同；包内文件需 `tt.mount_ttpkg_file` 挂载到虚拟文件系统；部分 Canvas API 可能缺失；**WebGPU 待核验**。详见 [platform/douyin-minigame.md](../platform/douyin-minigame.md) |
+| **Headless** | 无 GPU、无显示。Null 渲染后端 + 虚拟时钟 + 内存文件系统。详见 [ADR-0006](../adr/0006-headless-logic-simulation.md) |
+
+## 5. 禁止事项
+
+- 禁止在 Runtime Core / Rendering / 业务代码中出现 `wx.`、`tt.`、`document.`、`window.`。
+- 禁止假设 `window` 存在。
+- 禁止硬编码 `wxfile://` 等平台路径协议。
+- 禁止把 weapp-adapter 当作基础库能力依赖（它是第三方库，模拟不完整）。
+- 禁止在适配层里写游戏语义。
+- 禁止伪造平台不具备的能力（Capability 必须如实）。
+- 禁止在适配层里实现平台服务（广告/登录/更新等归 Platform Services）。
+- 禁止假定 WebGPU 具备 MRT / 异步管线编译 / Timestamp Query / `popErrorScope`。

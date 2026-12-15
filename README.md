@@ -1,0 +1,98 @@
+# VentoGame
+
+> AI Agent Native、轻量化、数据驱动的自研跨平台 2D/3D 游戏引擎。
+> 文档版本 0.2.0 ｜ 状态：架构与初始开发
+
+VentoGame 从零构建一套独立的游戏运行时、渲染系统、资源管理系统、平台适配层和 AI 开发工具链，
+**不以 Unity / Unreal / Godot / Cocos / Laya 等现有引擎作为底层依赖**。
+
+第一阶段以回合制武侠 RPG 验证，但引擎本身保持通用。
+
+## 快速开始
+
+```bash
+# 前置：Rust（含 wasm32-unknown-unknown target）、Bun
+rustup target add wasm32-unknown-unknown
+
+bun install              # 安装依赖
+bun run build:wasm       # 编译 Rust → wasm，产出 .wasm 与 .wasm.br
+bun test                 # 运行测试
+bun run example:headless # 运行 Headless 引擎示例（无 GPU / 无显示环境）
+bun run bench            # WASM vs TS 基准（宿主机，非平台证据）
+bun run typecheck        # 类型检查
+```
+
+## 当前进度
+
+| 里程碑 | 状态 |
+|---|---|
+| 架构文档体系（`docs/`）+ ADR 0001–0013 | ✅ |
+| Monorepo 骨架（Bun workspace + Cargo workspace） | ✅ |
+| Rust WASM 工具链打通（手写 C ABI + 加载器 + TS 回退 + 一致性测试） | ✅ |
+| **引擎核心垂直切片**（Core / Platform / Scene / Engine，Headless 可运行） | ✅ |
+| P0 剩余：Project Schema + Project API + Validator + CLI + MCP | ⬜ 下一步 |
+| P1 最小可运行 2D Runtime | ⬜ |
+
+> **优先级：引擎是本，商业化是末。** 广告 / 账号 / 支付 / 渠道在 P0–P3 只落接口，实现推迟到 P4/P5（[ADR-0013](docs/adr/0013-commercialization-interface-only.md)）。
+
+详见 [`docs/roadmap.md`](docs/roadmap.md)。
+
+## 文档
+
+**先读 [`AGENTS.md`](AGENTS.md)**（Agent 工作规范与架构红线），再读 [`docs/README.md`](docs/README.md)。
+
+核心文档：
+
+- [架构总览](docs/architecture/00-overview.md)
+- [渲染目标抽象 RenderTarget](docs/architecture/01-render-target.md) — 核心设计
+- [平台适配层](docs/architecture/02-platform-adapter.md)
+- [TS ↔ WASM 边界](docs/architecture/03-wasm-boundary.md)
+- [资源生命周期](docs/architecture/04-asset-lifecycle.md)
+- [实体组件模型](docs/architecture/05-entity-component.md)
+- [Agent 开发接口](docs/architecture/06-agent-api.md)
+- [原始方案审视报告](docs/review/2026-12-14-solution-review.md)
+- [微信小游戏平台约束](docs/platform/wechat-minigame.md)（已核验官方文档）
+
+## 仓库结构
+
+```text
+├── AGENTS.md              Agent 工作规范（最高优先级）
+├── docs/                  架构文档、ADR、平台约束、审视报告、微信文档镜像
+├── packages/
+│   ├── core/              错误模型 / 显式释放 / 时钟 / 脏标记 / mat2d / 调度器
+│   ├── platform/          平台适配层接口 + Headless 实现
+│   ├── scene/             Scene / Entity / Component + Transform SoA + 序列化
+│   ├── engine/            主循环 / 场景管理 / 引擎生命周期
+│   └── wasm/
+│       ├── runtime/       WASM 加载层（浏览器 / 微信小游戏 / 字节）
+│       └── math/          Rust crate + TS 包装 + TS 回退
+├── examples/
+│   └── headless-basic/    无 GPU 可运行的引擎示例
+├── tools/
+│   ├── build-wasm.ts      cargo → .wasm / .wasm.br + 导出符号校验
+│   ├── bench-wasm-math.ts 基准测试
+│   └── fetch-wechat-docs.ts 微信小游戏官方文档抓取
+└── tests/
+```
+
+## 技术选型
+
+| 项 | 选型 | 决策 |
+|---|---|---|
+| 包管理 / 脚本 / 测试 | Bun | [ADR-0004](docs/adr/0004-bun-toolchain.md) |
+| 语言 | TypeScript（strict） | — |
+| WASM | Rust + 手写 C ABI（不用 wasm-bindgen） | [ADR-0003](docs/adr/0003-rust-wasm-handwritten-c-abi.md) |
+| 渲染 | **统一 Renderer API + 多后端**（WebGPU 优先 / WebGL2 降级 / Null），RenderTarget 统一抽象 | [ADR-0001](docs/adr/0001-rendertarget-as-core-abstraction.md)、[ADR-0007](docs/adr/0007-unified-renderer-multi-backend.md) |
+| 着色器 | **WGSL 单一来源**，GLSL ES 3.00 由构建期转译 | [ADR-0008](docs/adr/0008-wgsl-single-source.md) |
+| 平台服务 | account / ads / commerce / update / remote-assets / compliance / social / analytics。**P0–P3 只落接口，实现推迟到 P4/P5** | [ADR-0009](docs/adr/0009-platform-services-layer.md)、[ADR-0012](docs/adr/0012-distribution-channel.md)、[ADR-0013](docs/adr/0013-commercialization-interface-only.md) |
+| 项目结构 | 强制目录约定 + UID/path 双轨 + 规范化 JSON | [ADR-0010](docs/adr/0010-project-structure-convention.md) |
+| Android | WebView + WebGPU 优先；原生 wgpu 为条件触发的升级路径 | [ADR-0011](docs/adr/0011-android-native-render-escalation.md) |
+| 数据 Schema | JSON Schema 单一事实来源 | [ADR-0005](docs/adr/0005-json-schema-single-source.md) |
+| AI 验证 | Headless 逻辑模拟 | [ADR-0006](docs/adr/0006-headless-logic-simulation.md) |
+
+## 目标平台
+
+H5 ｜ PC Web ｜ Android（WebView）｜ 微信小游戏 ｜ 抖音小游戏
+
+平台约束与核验状态见 [`docs/platform/`](docs/platform/)。
+**模拟器 / 开发者工具通过 ≠ 真机通过。**

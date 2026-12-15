@@ -1,0 +1,29 @@
+# 小程序基础库更新日志（云开发部分）
+
+### v2.8.3 (2019.09.23)
+
+1. `A` 增加 数据库 8 个查询指令、7 个更新指令、1 个投影操作符 [详情](/minigame/dev/wxcloud/reference-http-api/database/)
+
+### v2.8.1 (2019.08.22)
+
+1. `A` 增加 数据库实时数据推送 [详情](/minigame/dev/wxcloud/guide/database/realtime)
+
+### v2.7.3 (2019.07.05)
+
+1. `A` 增加 数据库支持聚合能力 [详情](/minigame/dev/wxcloud/guide/database/aggregation/aggregation)
+
+### v2.6.3 (2019.02.27)
+
+1. `A` 增加 云开发数据库支持地理位置 API
+
+### v2.4.1 (2018.11.19)
+
+1. `A` 增加 插件支持使用云开发
+
+### v2.3.2 (2018.10.25)
+
+1. `A` 增加 [`db.RegExp`](/minigame/dev/wxcloud/reference-sdk-api/database/Database.RegExp) 及正则查询支持
+
+### v2.2.3 (2018.08.19)
+
+1. `A` 新增 微信云开发 SDK [详情](/minigame/dev/wxcloud/basis/getting-started)

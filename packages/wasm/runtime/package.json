@@ -1,0 +1,13 @@
+{
+  "name": "@ventogame/wasm-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame WASM 加载层：按平台分派的加载器",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

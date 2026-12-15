@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+# 显式列出 crate：`packages/wasm/` 下还有纯 TS 包（如 runtime），不能用通配符。
+members = ["packages/wasm/math"]
+
+# 产物面向小游戏主包（≤4MB）预算：体积优先。
+# 详见 docs/adr/0003-rust-wasm-handwritten-c-abi.md
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

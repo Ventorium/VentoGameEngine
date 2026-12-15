@@ -1,0 +1,110 @@
+# VentoGame 文档索引
+
+> 文档版本：0.5.0 ｜ 更新日期：2026-12-15
+> 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
+
+## 优先级原则
+
+**引擎是本，商业化是末。** P0–P3 交付引擎本体；商业化能力（广告、账号、支付、渠道）**只落接口，不落实现**，实现推迟到 P4/P5。见 [ADR-0013](adr/0013-commercialization-interface-only.md)。
+
+## 阅读顺序
+
+| 顺序 | 文档 | 说明 |
+|---|---|---|
+| 1 | [`../AGENTS.md`](../AGENTS.md) | Agent 工作规范与架构红线（最高优先级） |
+| 2 | [`architecture/00-overview.md`](architecture/00-overview.md) | 架构总览：分层、依赖方向、模块职责 |
+| 3 | [`adr/`](adr/) | 架构决策记录（ADR），全部已生效决策（**0002 已被 0007 替代**） |
+| 4 | [`architecture/01-render-target.md`](architecture/01-render-target.md) | **渲染目标抽象**（核心设计，非上屏/离屏二分） |
+| 5 | [`architecture/07-graphics-abstraction.md`](architecture/07-graphics-abstraction.md) | **统一 Renderer API、多后端、Feature Level、降级** |
+| 6 | [`architecture/02-platform-adapter.md`](architecture/02-platform-adapter.md) | 平台适配层与能力探测 |
+| 7 | [`architecture/05-entity-component.md`](architecture/05-entity-component.md) | Scene Graph + Component 存储模型 |
+| 8 | [`architecture/04-asset-lifecycle.md`](architecture/04-asset-lifecycle.md) | 资源生命周期、内存预算、GPU 资源管理 |
+| 9 | [`architecture/09-project-structure.md`](architecture/09-project-structure.md) | **统一项目结构约定（借鉴 Godot）** |
+| 10 | [`architecture/06-agent-api.md`](architecture/06-agent-api.md) | Agent SDK：统一 Project API、CLI、MCP |
+| 11 | [`architecture/03-wasm-boundary.md`](architecture/03-wasm-boundary.md) | TS ↔ WASM 边界、批量缓冲区、C ABI |
+| 12 | [`architecture/08-platform-services.md`](architecture/08-platform-services.md) | 平台服务（**当前只落接口，实现推迟至 P4/P5**） |
+| 13 | [`platform/`](platform/) | 各平台约束与核验记录 |
+| 14 | [`roadmap.md`](roadmap.md) | P0–P7 里程碑、验收标准、当前进度 |
+| 15 | [`review/`](review/) | 方案审视记录 |
+| 16 | [`benchmarks/`](benchmarks/) | 基准测试记录（含结论与限定条件） |
+| 17 | [`vendor/`](vendor/) | **第三方文档本地镜像**（微信小游戏官方文档全量 1849 页） |
+
+## ADR 索引
+
+| ADR | 主题 | 状态 |
+|---|---|---|
+| [0001](adr/0001-rendertarget-as-core-abstraction.md) | RenderTarget 作为核心抽象 | 已生效 |
+| [0002](adr/0002-webgl2-only-baseline.md) | WebGL2 唯一基线 | **已被 0007 替代** |
+| [0003](adr/0003-rust-wasm-handwritten-c-abi.md) | Rust WASM + 手写 C ABI | 已生效 |
+| [0004](adr/0004-bun-toolchain.md) | Bun 工具链 | 已生效 |
+| [0005](adr/0005-json-schema-single-source.md) | JSON Schema 单一事实来源 | 已生效 |
+| [0006](adr/0006-headless-logic-simulation.md) | Headless 逻辑模拟 | 已生效 |
+| [0007](adr/0007-unified-renderer-multi-backend.md) | 统一 Renderer API + 多后端（WebGPU 优先） | 已生效 |
+| [0008](adr/0008-wgsl-single-source.md) | WGSL 单一来源 + 构建期转译 | 已生效 |
+| [0009](adr/0009-platform-services-layer.md) | 平台能力分层 + 平台服务 | 已生效（**被 0012 修正**） |
+| [0010](adr/0010-project-structure-convention.md) | 统一项目结构约定 | 已生效 |
+| [0011](adr/0011-android-native-render-escalation.md) | Android 渲染路线（WebView 唯一排期；Skia 评估结论） | 已生效（2026-12-15 收紧） |
+| [0012](adr/0012-distribution-channel.md) | **发行渠道与运行平台正交** | 已生效（**实施节奏由 0013 调整**） |
+| [0013](adr/0013-commercialization-interface-only.md) | **商业化能力只落通用接口，实现后置** | 已生效 |
+
+## 文档状态标记
+
+- **已生效**：可作为实现依据。
+- **待核验**：结论来自二手资料或未在真机验证，实现前必须核验。
+- **草案**：仅供讨论，不得作为实现依据。
+- **已被替代**：结论被新 ADR 取代，保留作历史记录。
+
+## 目录结构
+
+```text
+docs/
+├── README.md                      本文件
+├── roadmap.md                     里程碑与进度
+├── architecture/
+│   ├── 00-overview.md             架构总览
+│   ├── 01-render-target.md        渲染目标抽象
+│   ├── 02-platform-adapter.md     平台适配层
+│   ├── 03-wasm-boundary.md        WASM 边界设计
+│   ├── 04-asset-lifecycle.md      资源生命周期
+│   ├── 05-entity-component.md     实体组件模型
+│   ├── 06-agent-api.md            Agent 开发接口
+│   ├── 07-graphics-abstraction.md 统一 Renderer API / 多后端 / Feature Level
+│   ├── 08-platform-services.md    平台服务（按渠道适配）
+│   └── 09-project-structure.md    项目结构约定
+├── adr/
+│   ├── 0001-rendertarget-as-core-abstraction.md
+│   ├── 0002-webgl2-only-baseline.md          （已被 0007 替代）
+│   ├── 0003-rust-wasm-handwritten-c-abi.md
+│   ├── 0004-bun-toolchain.md
+│   ├── 0005-json-schema-single-source.md
+│   ├── 0006-headless-logic-simulation.md
+│   ├── 0007-unified-renderer-multi-backend.md
+│   ├── 0008-wgsl-single-source.md
+│   ├── 0009-platform-services-layer.md       （被 0012 修正）
+│   ├── 0010-project-structure-convention.md
+│   ├── 0011-android-native-render-escalation.md
+│   ├── 0012-distribution-channel.md
+│   └── 0013-commercialization-interface-only.md
+├── platform/
+│   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
+│   ├── douyin-minigame.md         抖音小游戏（部分已核验）
+│   ├── web-and-android.md         H5 / PC Web / Android WebView
+│   └── web-advertising.md         Web 端广告能力（已核验）
+├── benchmarks/
+│   └── 2026-12-14-wasm-math-host.md
+├── review/
+│   ├── 2026-12-14-solution-review.md        第一轮：原始需求审视
+│   ├── 2026-12-15-solution-review-2.md      第二轮：渲染后端 / 平台服务 / 项目结构
+│   └── 2026-12-15-solution-review-3.md      第三轮：Web 广告 / 文档基建 / Android 路线
+└── vendor/
+    └── wechat-minigame/           微信小游戏官方文档镜像（1849 页，第三方，仅供参考）
+```
+
+## 关于 `vendor/`
+
+`vendor/` 存放**第三方文档的本地快照**，不是 VentoGame 的产物，版权归原作者所有。
+
+- 微信小游戏官方文档已全量抓取（1849 页，5.76 MB），抓的是官方 Markdown 端点。
+- 用途：开发时查证平台事实，避免反复联网。
+- 纪律：**是快照，会过期**。`docs/platform/*.md` 是结论，`vendor/` 是原始依据；引用数字前必须回官方站点复核。
+- 更新：`bun run tools/fetch-wechat-docs.ts`（增量）/ `--force`（全量）/ `--dry-run`（只看目录）。

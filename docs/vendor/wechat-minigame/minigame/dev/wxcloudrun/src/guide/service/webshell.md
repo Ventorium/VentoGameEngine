@@ -1,0 +1,20 @@
+# 登录实例 WebShell
+
+服务在运行时，可以通过 webshell 进入查看和操作具体服务实例。可以通过线上版本的「实例数量」展开实例列表，也可以进入某一个历史版本的「发布详情」中查看实例列表。
+
+![](https://res8.wxqcloud.qq.com.cn/wxdoc/f07b2ae2-2ea9-4028-a5a9-10e3930dfeeb.png)
+
+每一个实例都会有独立的 webshell 入口
+
+![](https://res8.wxqcloud.qq.com.cn/wxdoc/5a6f0a46-2dc4-4b7c-850a-e0c97a1548b3.png)
+
+如果你设置最小实例为 0（低成本模式），在无流量时，实例个数为 0，将不可点击；此时可以调用一下（公网/微信链路均可），激活一下服务实例，然后再刷新控制台就出现运行的实例了。
+
+Webshell 仅供调试，过程中请勿上传/编辑文件，容器重启后会自动还原。如需修改，请通过发布版本流程进行。
+
+## 常见问题
+**Sorry, connection is broken unexpectedly**
+
+![](https://res.wx.qq.com/op_res/tyjR0hi9sO3Gm-ykev6DftjYiZC-yfWms4NS5-0YGdzxk0PTYkNhYyYq_-qhlSXKyi8iaOY_sqnrrCJgvUJlNw)
+
+webshell 的登录依赖腾讯云账号 token，云托管背后的腾讯云账号 token 失效就会出现上图报错，可点击「费用中心 - 充值与账单」进行 token 刷新即可解决。

@@ -1,0 +1,13 @@
+[package]
+name = "vento-wasm-math"
+version = "0.1.0"
+edition = "2021"
+description = "VentoGame WASM math kernel — 手写 C ABI，无 wasm-bindgen"
+license = "UNLICENSED"
+publish = false
+
+[lib]
+# cdylib: 产出 .wasm；rlib: 让 cargo test 能在宿主机跑单元测试
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

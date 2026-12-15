@@ -1,0 +1,22 @@
+# 依赖
+node_modules/
+bun.lockb
+
+# Rust
+target/
+
+# 构建产物
+dist/
+*.wasm
+*.wasm.br
+
+# 编辑器 / 系统
+.DS_Store
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# 本地临时
+tmp/
+.cache/

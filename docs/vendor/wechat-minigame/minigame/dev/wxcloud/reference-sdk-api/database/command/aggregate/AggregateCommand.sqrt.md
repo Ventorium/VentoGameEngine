@@ -1,0 +1,54 @@
+# [AggregateCommand](AggregateCommand).sqrt(value: [Expression](/minigame/dev/wxcloud/reference-sdk-api/database/aggregate/Expression)[]): Object
+
+> 支持端：[小程序 2.7.4](/miniprogram/dev/framework/client-lib/version.md), [云函数 0.8.1](/minigame/dev/wxcloud/reference/changelog-server-sdk), [Web](/minigame/dev/wxcloud/reference/changelog-web-sdk)
+
+聚合操作符。求平方根。
+
+## 参数
+
+### value: [Expression](/minigame/dev/wxcloud/reference-sdk-api/database/aggregate/Expression)[]
+
+[<number>]
+
+## 返回值
+
+### Object
+
+## API 说明
+
+语法如下：
+
+```
+db.command.aggregate.sqrt([])
+```
+
+参数可以是任意解析为非负数字的表达式。
+
+## 示例代码
+
+假设直角三角形集合 `triangle` 有如下记录：
+
+```json
+{ "_id": 1, "x": 2, "y": 3 }
+{ "_id": 2, "x": 5, "y": 7 }
+{ "_id": 3, "x": 10, "y": 20 }
+```
+
+假设 `x` 和 `y` 分别为两直角边，则求斜边长：
+
+```js
+const $ = db.command.aggregate
+db.collection('triangle').aggregate()
+  .project({
+    len: $.sqrt([$.add([$.pow(['$x', 2]), $.pow(['$y', 2])])]),
+  })
+  .end()
+```
+
+返回结果如下：
+
+```json
+{ "_id": 1, "len": 3.605551275463989 }
+{ "_id": 2, "len": 8.602325267042627 }
+{ "_id": 3, "len": 22.360679774997898 }
+```

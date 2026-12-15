@@ -1,0 +1,15 @@
+# VKSession.updateOSDThreshold(number threshold)
+
+> 基础库 2.24.5 开始支持，低版本需做[兼容处理](/miniprogram/dev/framework/compatibility.md)。
+
+> __小程序插件__：支持，需要小程序基础库版本不低于 [2.24.5](/miniprogram/dev/framework/compatibility.md)
+
+## 功能描述
+
+更新 OSD 识别精确度，要求调 [wx.createVKSession](/minigame/dev/api/ai/visionkit/wx.createVKSession) 时传入的 track.OSD 为 true
+
+## 参数
+
+### number threshold
+
+阈值

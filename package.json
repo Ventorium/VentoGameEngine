@@ -1,0 +1,27 @@
+{
+  "name": "ventogame",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame — AI Agent Native 轻量级跨平台游戏引擎",
+  "workspaces": [
+    "packages/*",
+    "packages/wasm/*"
+  ],
+  "scripts": {
+    "build:wasm": "bun run tools/build-wasm.ts",
+    "test": "bun run build:wasm && bun test",
+    "test:ts": "bun test",
+    "test:rust": "cargo test --workspace",
+    "bench": "bun run tools/bench-wasm-math.ts",
+    "example:headless": "bun run examples/headless-basic/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/platform/tsconfig.json --noEmit && tsc -p packages/scene/tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/wasm/runtime/tsconfig.json --noEmit && tsc -p packages/wasm/math/tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.4",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  }
+}

@@ -1,0 +1,57 @@
+# [AggregateCommand](AggregateCommand).substrCP(value: [Expression](/minigame/dev/wxcloud/reference-sdk-api/database/aggregate/Expression)[]): Object
+
+> 支持端：[小程序 2.7.4](/miniprogram/dev/framework/client-lib/version.md), [云函数 0.8.1](/minigame/dev/wxcloud/reference/changelog-server-sdk), [Web](/minigame/dev/wxcloud/reference/changelog-web-sdk)
+
+聚合操作符。返回字符串从指定位置开始的指定长度的子字符串。子字符串是由字符串中指定的 `UTF-8` 字节索引的字符开始，长度为指定的字节数。
+
+## 参数
+
+### value: [Expression](/minigame/dev/wxcloud/reference-sdk-api/database/aggregate/Expression)[]
+
+[<表达式1>, <表达式2>, <表达式3>]
+
+## 返回值
+
+### Object
+
+## API 说明
+
+`substrCP` 的语法如下：
+
+```javascript
+db.command.aggregate.substrCP([, , ])
+```
+
+`表达式1` 是任何可以解析为字符串的有效表达式，`表达式2` 和 `表达式3` 是任何可以解析为数字的有效表达式。
+
+如果 `表达式2` 是负数，返回的结果为 `""`。
+
+如果 `表达式3` 是负数，返回的结果为从 `表达式2` 指定的开始位置以及之后其余部分的子字符串。
+
+## 示例代码
+
+假设集合 `students` 的记录如下：
+
+```json
+{ "name": "dongyuanxin", "nickname": "心谭" }
+```
+
+借助 `substrCP` 可以提取 `nickname` 字段值的第一个汉字：
+
+```javascript
+const $ = db.command.aggregate
+db
+  .collection('students')
+  .aggregate()
+  .project({
+    _id: 0,
+    firstCh: $.substrCP(['$nickname', 0, 1])
+  })
+  .end()
+```
+
+返回的结果如下：
+
+```json
+{ "firstCh": "心" }
+```
