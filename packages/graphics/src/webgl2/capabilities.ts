@@ -118,6 +118,51 @@ export function resolveWebGL2DeviceCapabilities(
   return intersectGraphicsCapabilities(platformCaps, implemented);
 }
 
+/** WebGL2 后端已实现的 limits profile（与平台探测事实求交，与 caps 同一原则）。 */
+export interface WebGL2ImplementedLimitsProfile {
+  /**
+   * 后端已实现的最大各向异性倍数上限；1 表示后端尚未实现各向异性采样。
+   * 平台探测值高于该上限时设备只声称到该上限（不得声称未实现的能力）。
+   */
+  readonly maxAnisotropy: number;
+}
+
+/**
+ * WebGL2 L0 后端已实现的 limits profile。
+ *
+ * `maxAnisotropy: 16`：G2b 的 `createSampler` 在 `EXT_texture_filter_anisotropic` 可用时
+ * 通过 `samplerParameterf(TEXTURE_MAX_ANISOTROPY_EXT, …)` 实现各向异性过滤；16 是引擎实现的
+ * 保守上限。扩展缺失时平台探测值即为 1，求交后仍为 1。
+ */
+export const WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE: WebGL2ImplementedLimitsProfile =
+  Object.freeze({
+    maxAnisotropy: 16,
+  });
+
+/**
+ * 计算 WebGL2 设备的 limits：平台探测事实 ∩ 后端已实现 profile。
+ *
+ * 目前只有 `maxAnisotropy` 参与求交（其余 limits 要么是平台事实，要么是引擎覆盖值）。
+ * 与 `resolveWebGL2DeviceCapabilities` 同一原则：设备不得声称后端尚未实现的能力。
+ */
+export function resolveWebGL2DeviceLimits(
+  platformLimits: GraphicsLimits,
+  implemented: WebGL2ImplementedLimitsProfile = WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE,
+): GraphicsLimits {
+  const implementedMax =
+    Number.isSafeInteger(implemented.maxAnisotropy) && implemented.maxAnisotropy >= 1
+      ? implemented.maxAnisotropy
+      : 1;
+  const platformMax =
+    Number.isSafeInteger(platformLimits.maxAnisotropy) && platformLimits.maxAnisotropy >= 1
+      ? platformLimits.maxAnisotropy
+      : 1;
+  return Object.freeze({
+    ...platformLimits,
+    maxAnisotropy: Math.min(platformMax, implementedMax),
+  });
+}
+
 /**
  * 读取一个 WebGL2 整数参数并做健壮性处理。
  *

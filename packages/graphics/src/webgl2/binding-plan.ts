@@ -1,0 +1,470 @@
+/**
+ * WebGL2 L0 绑定计划（BindingPlan）与着色器纹理 kind 门控（G2b 前置契约）。
+ *
+ * 职责：在管线创建（program 链接）后，把 `PipelineDesc.bindGroupLayouts` 与两个阶段的
+ * `ShaderBindingMeta` 合成为一份**纯数据**的绑定计划，供 G2c 的绑定/绘制与 G2b 的管线
+ * 构建共用。本模块不做任何 GL 调用，可在 fake GL 与单测中独立验证。
+ *
+ * 规则（`docs/architecture/07-graphics-abstraction.md` §13）：
+ * - 每个唯一的 `(group, binding)` uniform block 分配一个 UBO binding point；同一 block 被
+ *   vertex / fragment 共用时映射到同一点；校验 `maxUniformBufferBindings`、
+ *   `maxVertexUniformBlocks`、`maxFragmentUniformBlocks` 与 `maxUniformBlockSize`
+ *   （块大小来自 `UNIFORM_BLOCK_DATA_SIZE` 查询，必须显式提供）；
+ * - 每个唯一的 `(group, binding)` 纹理条目分配一个 texture unit；对应的 sampler entry
+ *   绑定到同一 unit；校验每阶段 `maxTextureImageUnits` 与合计
+ *   `maxCombinedTextureImageUnits`；
+ * - meta 的 `group` 必须落在 `bindGroupLayouts` 的槽位内，binding 必须由对应 layout 声明，
+ *   且 layout 的 `visibility` 必须覆盖使用该条目的 stage；layout 中未被 shader 引用的额外
+ *   条目允许存在，但不会进入计划；
+ * - layout kind 必须与 meta 语义一致：uniform block → `uniform-buffer`；
+ *   `sampled-texture` / `depth-texture` → `texture`；`storage-texture` → `storage-texture`；
+ *   sampler entry → `sampler`；
+ * - 纹理 kind 按设备 Capability 门控：`sampled-texture` 属 L0；`depth-texture` 需要
+ *   `caps.depthTextureSampling`（L1）；`storage-texture` 需要 `caps.storageTexture`（L2）；
+ *   `external-texture` 不在 WebGL2 L0 范围内。loader 只做格式加载，不在此层拒绝。
+ *
+ * 分配是 **pipeline 作用域**（不是跨管线全局状态）：每次 draw 由当前 BindGroup 的句柄
+ * 重新解析资源。
+ */
+
+import { EngineError } from '@ventogame/core';
+
+import type { BindGroupLayoutDesc, BindGroupLayoutEntry } from '../api/bindings';
+import type { GraphicsCapabilities } from '../api/capabilities';
+import type { GraphicsLimits } from '../api/device';
+import type {
+  ShaderBindingLocation,
+  ShaderBindingMeta,
+  ShaderTextureBindingKind,
+} from '../api/resources';
+
+/** 参与渲染管线的两个阶段。 */
+export type RenderStage = 'vertex' | 'fragment';
+
+/** 计划中的 uniform block 条目。 */
+export interface PlannedUniformBlock {
+  readonly group: number;
+  readonly binding: number;
+  /** naga 生成的 GLSL uniform block 名（`glGetUniformBlockIndex` 用）。 */
+  readonly glslName: string;
+  /** 使用该 block 的阶段（升序：vertex 在前，fragment 在后）。 */
+  readonly stages: readonly RenderStage[];
+  /** 分配到 GL uniform buffer binding point（0 起连续分配）。 */
+  readonly bindingPoint: number;
+  /** `UNIFORM_BLOCK_DATA_SIZE` 查询值（字节）。 */
+  readonly dataSizeBytes: number;
+}
+
+/** 计划中的纹理 / 采样器条目。 */
+export interface PlannedTexture {
+  readonly group: number;
+  readonly binding: number;
+  readonly kind: ShaderTextureBindingKind;
+  /** naga 生成的 GLSL 采样器 uniform 名（合并采样器 / storage image 名）。 */
+  readonly glslName: string;
+  /** 对应的 sampler entry 位置（若有）。 */
+  readonly sampler: ShaderBindingLocation | undefined;
+  /** 分配到 GL texture unit（0 起连续分配）；sampler 绑定到同一 unit。 */
+  readonly textureUnit: number;
+  readonly stages: readonly RenderStage[];
+}
+
+/** WebGL2 绑定计划（纯数据，冻结）。 */
+export interface WebGL2BindingPlan {
+  readonly uniformBlocks: readonly PlannedUniformBlock[];
+  readonly textures: readonly PlannedTexture[];
+}
+
+/** `buildWebGL2BindingPlan` 的输入。 */
+export interface WebGL2BindingPlanInput {
+  /** 按 group index 顺序排列的绑定组布局。 */
+  readonly layouts: readonly BindGroupLayoutDesc[];
+  readonly vertex: ShaderBindingMeta;
+  readonly fragment: ShaderBindingMeta;
+  readonly caps: GraphicsCapabilities;
+  readonly limits: GraphicsLimits;
+  /**
+   * 每个 uniform block 的 `UNIFORM_BLOCK_DATA_SIZE` 查询结果（字节）。
+   * 键为 `${group}:${binding}`；计划中的每个 block 都必须有条目。
+   */
+  readonly uniformBlockSizes: Readonly<Record<string, number>>;
+}
+
+/** uniform block 的键（`group:binding`）。 */
+export function bindingPlanKey(group: number, binding: number): string {
+  return `${group}:${binding}`;
+}
+
+function invalid(message: string, hint?: string, details?: Readonly<Record<string, unknown>>): never {
+  throw new EngineError('INVALID_ARGUMENT', message, {
+    ...(hint === undefined ? {} : { hint }),
+    ...(details === undefined ? {} : { details }),
+  });
+}
+
+function unavailable(message: string, hint: string, details?: Readonly<Record<string, unknown>>): never {
+  throw new EngineError('CAPABILITY_UNAVAILABLE', message, {
+    hint,
+    ...(details === undefined ? {} : { details }),
+  });
+}
+
+function assertLocation(location: ShaderBindingLocation, what: string): void {
+  if (!Number.isSafeInteger(location.group) || location.group < 0) {
+    invalid(`${what} 的 group 必须是非负整数，收到 ${String(location.group)}`);
+  }
+  if (!Number.isSafeInteger(location.binding) || location.binding < 0) {
+    invalid(`${what} 的 binding 必须是非负整数，收到 ${String(location.binding)}`);
+  }
+}
+
+/**
+ * 设备层着色器纹理 kind 门控。
+ *
+ * 按当前设备 Capability 判断某个 meta 纹理 kind 是否可用；缺失时报
+ * `CAPABILITY_UNAVAILABLE`（不得静默忽略，也不得在 loader 里提前拒绝）。
+ */
+export function assertWebGL2ShaderTextureKind(
+  kind: ShaderTextureBindingKind,
+  caps: GraphicsCapabilities,
+): void {
+  switch (kind) {
+    case 'sampled-texture':
+      return;
+    case 'depth-texture':
+      if (!caps.depthTextureSampling) {
+        unavailable(
+          '当前设备不支持深度纹理采样（ShaderTextureBindingKind = depth-texture）',
+          '深度纹理采样属于 L1（caps.depthTextureSampling）；降级为普通采样纹理，或使用支持该能力的设备',
+          { kind, required: 'depthTextureSampling' },
+        );
+      }
+      return;
+    case 'storage-texture':
+      if (!caps.storageTexture) {
+        unavailable(
+          '当前设备不支持 Storage Texture（ShaderTextureBindingKind = storage-texture）',
+          'storage-texture 属于 L2（caps.storageTexture）；WebGL2 L0 不可用',
+          { kind, required: 'storageTexture' },
+        );
+      }
+      return;
+    case 'external-texture':
+      unavailable(
+        '当前设备不支持 External Texture（ShaderTextureBindingKind = external-texture）',
+        'external-texture 不在 WebGL2 L0 能力范围内；使用常规纹理上传路径',
+        { kind, required: 'externalTexture' },
+      );
+    default: {
+      // 运行期未知 kind 属于结构化数据错误（与 loader 的结构校验一致）。
+      invalid(`未知的 ShaderTextureBindingKind: ${String(kind)}`);
+    }
+  }
+}
+
+function requireLayoutEntry(
+  layouts: readonly BindGroupLayoutDesc[],
+  location: ShaderBindingLocation,
+  stage: RenderStage,
+  what: string,
+): BindGroupLayoutEntry {
+  const layout = layouts[location.group];
+  if (layout === undefined) {
+    invalid(
+      `${what} 引用 group ${location.group}，但管线只声明了 ${layouts.length} 个 bindGroupLayout`,
+      '检查 naga meta 的 @group 与 PipelineDesc.bindGroupLayouts 是否一一对应',
+    );
+  }
+  const entry = layout.entries.find((item) => item.binding === location.binding);
+  if (entry === undefined) {
+    invalid(
+      `${what} 引用 (group ${location.group}, binding ${location.binding})，但对应 BindGroupLayout 未声明该 binding`,
+      '在 BindGroupLayout 中补齐该 binding，或检查 meta 的 @binding',
+    );
+  }
+  if (!entry.visibility.includes(stage)) {
+    invalid(
+      `${what} 在 ${stage} 阶段使用 (group ${location.group}, binding ${location.binding})，但 layout 的 visibility 不包含 ${stage}`,
+      '把该 stage 加入 BindGroupLayoutEntry.visibility，或从 shader 中移除该绑定',
+    );
+  }
+  return entry;
+}
+
+interface MutableBlock {
+  readonly group: number;
+  readonly binding: number;
+  readonly glslName: string;
+  readonly bindingPoint: number;
+  readonly dataSizeBytes: number;
+  readonly stages: Set<RenderStage>;
+}
+
+interface MutableTexture {
+  readonly group: number;
+  readonly binding: number;
+  readonly kind: ShaderTextureBindingKind;
+  readonly glslName: string;
+  sampler: ShaderBindingLocation | undefined;
+  readonly textureUnit: number;
+  readonly stages: Set<RenderStage>;
+}
+
+/**
+ * 计算 WebGL2 绑定计划。
+ *
+ * 纯函数：不调用 GL、不修改入参。任一约束不满足时抛 `EngineError`
+ * （能力缺失 `CAPABILITY_UNAVAILABLE`，元数据/布局/限制冲突 `INVALID_ARGUMENT`）。
+ */
+export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2BindingPlan {
+  const blocks = new Map<string, MutableBlock>();
+  const textures = new Map<string, MutableTexture>();
+  let nextBindingPoint = 0;
+  let nextTextureUnit = 0;
+
+  const stages: readonly { readonly stage: RenderStage; readonly meta: ShaderBindingMeta }[] = [
+    { stage: 'vertex', meta: input.vertex },
+    { stage: 'fragment', meta: input.fragment },
+  ];
+
+  for (const { stage, meta } of stages) {
+    for (const block of meta.uniformBlocks) {
+      assertLocation(block, `uniform block ${block.glslName}`);
+      const what = `uniform block ${block.glslName}`;
+      const layoutEntry = requireLayoutEntry(input.layouts, block, stage, what);
+      if (layoutEntry.kind !== 'uniform-buffer') {
+        invalid(
+          `${what} 需要 layout kind 'uniform-buffer'，实际为 '${layoutEntry.kind}'`,
+          '检查 BindGroupLayout 与 shader 绑定是否一致',
+        );
+      }
+      const key = bindingPlanKey(block.group, block.binding);
+      const existing = blocks.get(key);
+      if (existing !== undefined) {
+        if (existing.glslName !== block.glslName) {
+          invalid(
+            `(group ${block.group}, binding ${block.binding}) 在两个阶段映射到不同的 uniform block（"${existing.glslName}" 与 "${block.glslName}"）`,
+            '同一个 @group/@binding 必须在所有阶段的 meta 中指向同一个资源',
+          );
+        }
+        existing.stages.add(stage);
+        continue;
+      }
+      const size = input.uniformBlockSizes[key];
+      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) {
+        invalid(
+          `uniform block ${block.glslName} (group ${block.group}, binding ${block.binding}) 缺少有效的 UNIFORM_BLOCK_DATA_SIZE（收到 ${String(size)}）`,
+          '在管线创建时通过 getActiveUniformBlockParameter(..., UNIFORM_BLOCK_DATA_SIZE) 查询并传入',
+        );
+      }
+      if (size > input.limits.maxUniformBlockSize) {
+        invalid(
+          `uniform block ${block.glslName} 大小 ${size} 字节超过 maxUniformBlockSize=${input.limits.maxUniformBlockSize}`,
+          '缩小 uniform block（拆分/复用 UBO）或使用具备更高限制的设备',
+          { dataSizeBytes: size, maxUniformBlockSize: input.limits.maxUniformBlockSize },
+        );
+      }
+      blocks.set(key, {
+        group: block.group,
+        binding: block.binding,
+        glslName: block.glslName,
+        bindingPoint: nextBindingPoint,
+        dataSizeBytes: size,
+        stages: new Set([stage]),
+      });
+      nextBindingPoint += 1;
+    }
+
+    for (const texture of meta.textures) {
+      assertLocation(texture.texture, `texture ${texture.glslName}`);
+      if (texture.sampler !== undefined) {
+        assertLocation(texture.sampler, `sampler for ${texture.glslName}`);
+      }
+      // 设备层 capability 门控（loader 侧不拒绝）。
+      assertWebGL2ShaderTextureKind(texture.kind, input.caps);
+
+      const what = `texture ${texture.glslName}`;
+      const expectedLayoutKind =
+        texture.kind === 'storage-texture' ? 'storage-texture' : 'texture';
+      const layoutEntry = requireLayoutEntry(input.layouts, texture.texture, stage, what);
+      if (layoutEntry.kind !== expectedLayoutKind) {
+        invalid(
+          `${what}（kind=${texture.kind}）需要 layout kind '${expectedLayoutKind}'，实际为 '${layoutEntry.kind}'`,
+          '检查 BindGroupLayout 与 shader 绑定是否一致',
+        );
+      }
+      if (texture.sampler !== undefined) {
+        const samplerEntry = requireLayoutEntry(
+          input.layouts,
+          texture.sampler,
+          stage,
+          `sampler for ${texture.glslName}`,
+        );
+        if (samplerEntry.kind !== 'sampler') {
+          invalid(
+            `texture ${texture.glslName} 的 sampler 绑定需要 layout kind 'sampler'，实际为 '${samplerEntry.kind}'`,
+            '检查 BindGroupLayout 与 shader 绑定是否一致',
+          );
+        }
+      }
+
+      const key = bindingPlanKey(texture.texture.group, texture.texture.binding);
+      const existing = textures.get(key);
+      if (existing !== undefined) {
+        if (existing.kind !== texture.kind) {
+          invalid(
+            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段的纹理 kind 不一致（"${existing.kind}" 与 "${texture.kind}"）`,
+            '同一个 @group/@binding 必须在所有阶段指向同一种纹理/sampler 类型',
+          );
+        }
+        if (existing.glslName !== texture.glslName) {
+          invalid(
+            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段映射到不同的 GLSL 名（"${existing.glslName}" 与 "${texture.glslName}"）`,
+            '同一个 @group/@binding 必须在所有阶段的 meta 中使用相同的资源名',
+          );
+        }
+        if (texture.sampler !== undefined) {
+          if (
+            existing.sampler !== undefined &&
+            (existing.sampler.group !== texture.sampler.group ||
+              existing.sampler.binding !== texture.sampler.binding)
+          ) {
+            invalid(
+              `texture ${texture.glslName} 的 sampler 位置在两个阶段不一致`,
+              '同一个纹理的 sampler 绑定必须在所有阶段保持一致',
+            );
+          }
+          existing.sampler = texture.sampler;
+        }
+        existing.stages.add(stage);
+        continue;
+      }
+      textures.set(key, {
+        group: texture.texture.group,
+        binding: texture.texture.binding,
+        kind: texture.kind,
+        glslName: texture.glslName,
+        sampler: texture.sampler,
+        textureUnit: nextTextureUnit,
+        stages: new Set([stage]),
+      });
+      nextTextureUnit += 1;
+    }
+  }
+
+  const orderedStages: readonly RenderStage[] = ['vertex', 'fragment'];
+  const plannedBlocks: PlannedUniformBlock[] = [...blocks.values()].map((block) =>
+    Object.freeze({
+      group: block.group,
+      binding: block.binding,
+      glslName: block.glslName,
+      stages: Object.freeze(orderedStages.filter((stage) => block.stages.has(stage))),
+      bindingPoint: block.bindingPoint,
+      dataSizeBytes: block.dataSizeBytes,
+    }),
+  );
+  const plannedTextures: PlannedTexture[] = [...textures.values()].map((texture) =>
+    Object.freeze({
+      group: texture.group,
+      binding: texture.binding,
+      kind: texture.kind,
+      glslName: texture.glslName,
+      sampler: texture.sampler === undefined ? undefined : Object.freeze({ ...texture.sampler }),
+      textureUnit: texture.textureUnit,
+      stages: Object.freeze(orderedStages.filter((stage) => texture.stages.has(stage))),
+    }),
+  );
+
+  // ── 计数限制校验 ──
+  const { limits } = input;
+  if (plannedBlocks.length > limits.maxUniformBufferBindings) {
+    invalid(
+      `uniform block 数量 ${plannedBlocks.length} 超过 maxUniformBufferBindings=${limits.maxUniformBufferBindings}`,
+      '减少同时使用的 uniform block，或使用具备更高限制的设备',
+    );
+  }
+  const vertexBlockCount = plannedBlocks.filter((block) => block.stages.includes('vertex')).length;
+  if (vertexBlockCount > limits.maxVertexUniformBlocks) {
+    invalid(
+      `vertex 阶段使用的 uniform block 数量 ${vertexBlockCount} 超过 maxVertexUniformBlocks=${limits.maxVertexUniformBlocks}`,
+      '减少 vertex 阶段的 uniform block，或使用具备更高限制的设备',
+    );
+  }
+  const fragmentBlockCount = plannedBlocks.filter((block) => block.stages.includes('fragment')).length;
+  if (fragmentBlockCount > limits.maxFragmentUniformBlocks) {
+    invalid(
+      `fragment 阶段使用的 uniform block 数量 ${fragmentBlockCount} 超过 maxFragmentUniformBlocks=${limits.maxFragmentUniformBlocks}`,
+      '减少 fragment 阶段的 uniform block，或使用具备更高限制的设备',
+    );
+  }
+
+  const vertexTextureCount = plannedTextures.filter((texture) => texture.stages.includes('vertex')).length;
+  const fragmentTextureCount = plannedTextures.filter((texture) =>
+    texture.stages.includes('fragment'),
+  ).length;
+  if (vertexTextureCount > limits.maxTextureImageUnits) {
+    invalid(
+      `vertex 阶段使用的纹理单元数量 ${vertexTextureCount} 超过 maxTextureImageUnits=${limits.maxTextureImageUnits}`,
+      '减少 vertex 阶段采样的纹理，或使用具备更高限制的设备',
+    );
+  }
+  if (fragmentTextureCount > limits.maxTextureImageUnits) {
+    invalid(
+      `fragment 阶段使用的纹理单元数量 ${fragmentTextureCount} 超过 maxTextureImageUnits=${limits.maxTextureImageUnits}`,
+      '减少 fragment 阶段采样的纹理，或使用具备更高限制的设备',
+    );
+  }
+  if (vertexTextureCount + fragmentTextureCount > limits.maxCombinedTextureImageUnits) {
+    invalid(
+      `两阶段合计纹理单元数量 ${vertexTextureCount + fragmentTextureCount} 超过 maxCombinedTextureImageUnits=${limits.maxCombinedTextureImageUnits}`,
+      '减少跨阶段使用的纹理，或使用具备更高限制的设备',
+    );
+  }
+
+  return Object.freeze({
+    uniformBlocks: Object.freeze(plannedBlocks),
+    textures: Object.freeze(plannedTextures),
+  });
+}
+
+/**
+ * 校验并规范化 uniform buffer 的绑定范围（BindGroup 创建 / 绘制绑定用）。
+ *
+ * - `offsetBytes` 必须是 `uniformBufferOffsetAlignment` 的整数倍；
+ * - `sizeBytes` 必须为正；
+ * - `offsetBytes + sizeBytes <= bufferSize`。
+ *
+ * 任一约束不满足抛 `INVALID_ARGUMENT`。返回冻结后的 `{ offsetBytes, sizeBytes }`。
+ */
+export function resolveWebGL2UniformBindingRange(input: {
+  readonly offsetBytes: number;
+  readonly sizeBytes: number;
+  readonly bufferSize: number;
+  readonly alignment: number;
+  readonly group: number;
+  readonly binding: number;
+}): { readonly offsetBytes: number; readonly sizeBytes: number } {
+  const { offsetBytes, sizeBytes, bufferSize, alignment, group, binding } = input;
+  if (!Number.isSafeInteger(offsetBytes) || offsetBytes < 0) {
+    invalid(`group ${group} binding ${binding} 的 offsetBytes 必须是非负整数，收到 ${String(offsetBytes)}`);
+  }
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+    invalid(`group ${group} binding ${binding} 的 sizeBytes 必须为正整数，收到 ${String(sizeBytes)}`);
+  }
+  if (offsetBytes + sizeBytes > bufferSize) {
+    invalid(
+      `group ${group} binding ${binding} 的绑定范围越界：offset ${offsetBytes} + size ${sizeBytes} 超过 buffer.size ${bufferSize}`,
+      '缩小绑定范围或创建更大的 Buffer',
+    );
+  }
+  const safeAlignment =
+    Number.isSafeInteger(alignment) && alignment > 0 ? alignment : 1;
+  if (offsetBytes % safeAlignment !== 0) {
+    invalid(
+      `group ${group} binding ${binding} 的 offsetBytes ${offsetBytes} 未按 uniformBufferOffsetAlignment=${safeAlignment} 对齐`,
+      'Uniform Buffer 偏移必须是 uniformBufferOffsetAlignment 的整数倍',
+      { offsetBytes, alignment: safeAlignment },
+    );
+  }
+  return Object.freeze({ offsetBytes, sizeBytes });
+}

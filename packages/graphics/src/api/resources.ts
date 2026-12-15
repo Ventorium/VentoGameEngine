@@ -181,6 +181,10 @@ export interface TextureWriteOptions {
   readonly originY?: number;
   readonly width?: number;
   readonly height?: number;
-  /** 每行字节数；缺省 `width * bytesPerPixel`。 */
+  /**
+   * 每行字节数；缺省 `width * bytesPerPixel`。
+   * 必须 `>= width * bytesPerPixel` 且是 `bytesPerPixel` 的整数倍（整像素行步进，
+   * 对应 WebGL2 `UNPACK_ROW_LENGTH = bytesPerRow / bytesPerPixel`；见 07 §13）。
+   */
   readonly bytesPerRow?: number;
 }

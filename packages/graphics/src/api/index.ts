@@ -100,5 +100,7 @@ export type {
   NagaShaderMetaTexture,
   NagaShaderMetaUniformBlock,
 } from './shader-meta';
+export { asByteView, byteLengthOfView, resolveTextureWriteLayout } from './texture-write';
+export type { ResolvedTextureWriteLayout, TextureWriteTarget } from './texture-write';
 export { TransientTargetPool } from './transient-targets';
 export type { TransientTargetPoolStats } from './transient-targets';

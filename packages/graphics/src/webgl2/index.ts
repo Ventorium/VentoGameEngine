@@ -1,7 +1,8 @@
 /**
- * WebGL2 边界层（G0）：DOM-free 结构化 context、GL 常量与 Capability / Limits 探测。
+ * WebGL2 边界层：DOM-free 结构化 context、GL 常量、Capability / Limits 探测，
+ * 以及 G2b 前置的 BindingPlan 与纹理 kind 门控契约。
  *
- * 这里不包含 WebGL2 GraphicsDevice / Renderer 后端实现；后端将在后续切片接入本边界。
+ * WebGL2 GraphicsDevice / Renderer 后端实现（G2b）接入本边界。
  */
 
 export * from './context';
@@ -12,8 +13,23 @@ export {
   probeWebGL2Capabilities,
   probeWebGL2Limits,
   resolveWebGL2DeviceCapabilities,
-  WEBGL2_L0_IMPLEMENTED_CAPABILITIES,
+  resolveWebGL2DeviceLimits,
   WEBGL2_DEFAULT_MAX_BIND_GROUPS,
   WEBGL2_DEFAULT_MAX_BUFFER_SIZE,
+  WEBGL2_L0_IMPLEMENTED_CAPABILITIES,
+  WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE,
 } from './capabilities';
-export type { WebGL2LimitsOptions } from './capabilities';
+export type { WebGL2LimitsOptions, WebGL2ImplementedLimitsProfile } from './capabilities';
+export {
+  assertWebGL2ShaderTextureKind,
+  bindingPlanKey,
+  buildWebGL2BindingPlan,
+  resolveWebGL2UniformBindingRange,
+} from './binding-plan';
+export type {
+  PlannedTexture,
+  PlannedUniformBlock,
+  RenderStage,
+  WebGL2BindingPlan,
+  WebGL2BindingPlanInput,
+} from './binding-plan';

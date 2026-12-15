@@ -676,8 +676,13 @@ describe('第三轮验收 — 静态契约（ADR-0016 / ADR-0017）', () => {
     expect(renderTargetSource).toContain('COLOR_BYTES_PER_PIXEL');
     expect(renderTargetSource).toContain('return COLOR_BYTES_PER_PIXEL[format]');
     expect(renderTargetSource).toContain('COLOR_BYTES_PER_PIXEL[desc.colorFormat]');
-    // writeTexture 复用 formatBytesPerPixel，不在 Null 后端再建第二张表。
-    expect(nullDeviceSource).toContain('formatBytesPerPixel(texture.format)');
+    // writeTexture 复用共享解析器（resolveTextureWriteLayout 内部走 formatBytesPerPixel），
+    // 不在 Null 后端再建第二张像素字节表。
+    // 2026-12-16 G2b 前置：writeTexture 布局校验从 Null 后端上移到 api/texture-write.ts 的
+    // resolveTextureWriteLayout（WebGL2 与 Null 共用），因此这里断言共享解析器的调用而不是
+    // 直接调用 formatBytesPerPixel。
+    expect(nullDeviceSource).toContain('resolveTextureWriteLayout(');
+    expect(nullDeviceSource).not.toContain('formatBytesPerPixel');
     expect(nullDeviceSource).not.toContain('COLOR_BYTES_PER_PIXEL');
 
     // 池的存活判断直接读接口字段，不再用 estimatedBytes 估算值猜。

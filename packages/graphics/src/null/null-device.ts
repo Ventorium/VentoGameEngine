@@ -72,10 +72,8 @@ import type {
   ResolvedRenderTargetDescriptor,
   SampleCount,
 } from '../api/render-target';
-import {
-  formatBytesPerPixel,
-  resolveRenderTargetDescriptor,
-} from '../api/render-target';
+import { resolveRenderTargetDescriptor } from '../api/render-target';
+import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
 import { NullRenderTarget } from './null-render-target';
 
 export const NULL_GRAPHICS_LIMITS: GraphicsLimits = Object.freeze({
@@ -858,76 +856,21 @@ export class NullGraphicsDevice implements GraphicsDevice {
     options: TextureWriteOptions = {},
   ): void {
     const texture = this.getResource(handle, 'texture');
-    assertArgument(
-      texture.sampleCount === 1,
-      `writeTexture 不支持多重采样纹理（sampleCount=${texture.sampleCount}）`,
-      '多重采样纹理不能直接上传；请用 sampleCount: 1 的纹理作为上传目标',
+    // 布局与范围校验与 WebGL2 后端共用同一份解析器（含 bytesPerRow 整像素约束）。
+    const layout = resolveTextureWriteLayout(
+      {
+        width: texture.width,
+        height: texture.height,
+        format: texture.format,
+        mipmaps: texture.mipmaps,
+        sampleCount: texture.sampleCount,
+      },
+      options,
     );
+    const byteLength = byteLengthOfView(data);
     assertArgument(
-      options !== null && typeof options === 'object',
-      'writeTexture.options 必须是对象',
-      '传入 { mipLevel?, originX?, originY?, width?, height?, bytesPerRow? }',
-    );
-
-    const mipLevel = options.mipLevel ?? 0;
-    assertNonNegativeInteger(mipLevel, 'writeTexture.mipLevel');
-    if (!texture.mipmaps) {
-      assertArgument(
-        mipLevel === 0,
-        `Texture.mipmaps 为 false，只允许写入 mipLevel 0，收到 ${mipLevel}`,
-        '创建纹理时启用 mipmaps: true，或只写 mip 0',
-      );
-    }
-    const maxMipLevel = Math.floor(Math.log2(Math.max(texture.width, texture.height)));
-    assertArgument(
-      mipLevel <= maxMipLevel,
-      `writeTexture.mipLevel ${mipLevel} 超过该纹理的最大 mip 级别 ${maxMipLevel}`,
-      `mipLevel 取值范围 0..${maxMipLevel}（纹理 ${texture.width}×${texture.height}）`,
-    );
-
-    const mipWidth = Math.max(1, texture.width >> mipLevel);
-    const mipHeight = Math.max(1, texture.height >> mipLevel);
-    const originX = options.originX ?? 0;
-    const originY = options.originY ?? 0;
-    assertNonNegativeInteger(originX, 'writeTexture.originX');
-    assertNonNegativeInteger(originY, 'writeTexture.originY');
-    const width = options.width ?? mipWidth - originX;
-    const height = options.height ?? mipHeight - originY;
-    assertPositiveInteger(width, 'writeTexture.width');
-    assertPositiveInteger(height, 'writeTexture.height');
-    assertArgument(
-      originX + width <= mipWidth && originY + height <= mipHeight,
-      `writeTexture 区域越界：origin (${originX}, ${originY}) + size ${width}×${height} 超过 mip ${mipLevel} 尺寸 ${mipWidth}×${mipHeight}`,
-      '缩小写入区域或使用更小的 origin',
-    );
-
-    const bytesPerPixel = formatBytesPerPixel(texture.format);
-    const minBytesPerRow = width * bytesPerPixel;
-    const bytesPerRow = options.bytesPerRow ?? minBytesPerRow;
-    assertNonNegativeInteger(bytesPerRow, 'writeTexture.bytesPerRow');
-    assertArgument(
-      bytesPerRow >= minBytesPerRow,
-      `writeTexture.bytesPerRow ${bytesPerRow} 小于 width * bytesPerPixel = ${minBytesPerRow}`,
-      `bytesPerRow 至少为 ${minBytesPerRow}（width=${width}, bytesPerPixel=${bytesPerPixel}）`,
-    );
-
-    const value = data as unknown;
-    const isArrayBuffer =
-      value instanceof ArrayBuffer ||
-      Object.prototype.toString.call(value) === '[object ArrayBuffer]';
-    const isView = ArrayBuffer.isView(value);
-    assertArgument(
-      isArrayBuffer || isView,
-      'writeTexture.data 必须是 ArrayBuffer 或 ArrayBufferView',
-      '传入 TypedArray / DataView / ArrayBuffer',
-    );
-    const byteLength = isArrayBuffer
-      ? (value as ArrayBuffer).byteLength
-      : (value as ArrayBufferView).byteLength;
-    const requiredBytes = bytesPerRow * (height - 1) + minBytesPerRow;
-    assertArgument(
-      byteLength >= requiredBytes,
-      `writeTexture.data 长度 ${byteLength} 不足，至少需要 ${requiredBytes} 字节`,
+      byteLength >= layout.requiredBytes,
+      `writeTexture.data 长度 ${byteLength} 不足，至少需要 ${layout.requiredBytes} 字节`,
       '按 bytesPerRow 与 height 计算数据大小，或减小写入区域',
     );
   }

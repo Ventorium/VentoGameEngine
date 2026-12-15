@@ -183,6 +183,9 @@ export interface PassEncoder {
   /**
    * 管线声明的 bind group 槽位必须全部已绑定；若管线声明了 vertexBuffers，
    * 其全部 slot 也必须已 setVertexBuffer。否则 `INVALID_STATE`。
+   *
+   * 内置变量语义（L0 契约，见 07 §13）：shader 的 `vertex_index` 为
+   * `firstVertex + i`、`instance_index` 为 `firstInstance + j`。
    */
   draw(
     vertexCount: number,
@@ -197,6 +200,10 @@ export interface PassEncoder {
    * Null 后端会校验索引缓冲容量 `offsetBytes + (firstIndex + indexCount) * indexSize`；
    * 由于命令流不读回索引值，无法验证索引引用的最大顶点是否落在顶点缓冲范围内
    * （仅能验证实例布局与最小顶点位置的边界）。
+   *
+   * 内置变量语义（L0 契约，见 07 §13）：`vertex_index` 等于索引缓冲值（**不含** `baseVertex`），
+   * `instance_index` 是 0 起始实例序号（**不含** `firstInstance`）；`baseVertex` / `firstInstance`
+   * 只影响属性读取（WebGL2 通过 attribute pointer 偏移仿真）。
    */
   drawIndexed(
     indexCount: number,
