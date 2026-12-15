@@ -123,6 +123,45 @@ export interface ProjectApi {
 - **JSON 解析失败**（语法错误 / 重复 key / 数值越界）统一映射为 `SCHEMA_VIOLATION`，
   message 带 `行:列`，`pointer` 指向出错位置。
 
+#### 2.1.2 场景 / 实体 / 组件操作的落地细节（P0 切片 D1，`packages/agent-sdk/src/scene-ops/`）
+
+> 本节只记录**已落地的实现事实**，不改变任何 ADR 决策。
+
+- **形态**：函数式 API（`createScene(project, spec, options)` …），不侵入 C1 的 `Project` 类；
+  全部写操作走 `Project.beginTransaction()` + `Transaction.writeJson`，
+  返回 C1 的 `OperationResult`（`operationId` 可直接交给 `project.rollback`）。
+- **JSON Patch**：`packages/agent-sdk/src/patch/` 手写 RFC 6902 子集（`add` / `remove` / `replace` /
+  `move` / `copy` / `test`），零第三方依赖，指针解析复用 `schema/pointer.ts`、深比较复用 `schema/equals.ts`。
+  `applyPatch(doc, ops)` **不抛异常**、**不修改入参**（返回新值），失败返回
+  `{ ok: false, errors: [{ code, opIndex, op, pointer, message, hint? }] }`；
+  `test` 不成立是错误而非静默通过；数组下标遵循 RFC 6902（`-` 追加、`add` 允许 `index === length`，越界报错）。
+  Patch 失败在 Project API 层统一映射为 `VALIDATION_FAILED`，**零写入**。
+- **稳定 ID 语义**（09 §6）：实体 `id` 场景内唯一（重复 → `ID_CONFLICT`），场景 `id` 项目内唯一；
+  `updateScene` / `updateEntity` 的 Patch **不允许**修改 `/id`（改名只改 `/name`）。
+- **父子关系**：`parent` 必须是同场景内存在的实体 id（缺失 → `ENTITY_NOT_FOUND`）；
+  写入前做全场景环检测，成环 → `VALIDATION_FAILED`。
+- **删除实体的子实体策略**：**默认拒绝**并列出全部直接子实体（`VALIDATION_FAILED` + hint，
+  **绝不静默留孤儿**）；显式传 `removeEntity(project, sceneId, entityId, { cascade: true })`
+  才级联删除整棵子树。
+- **组件类型必须已注册**：`addComponent` / `updateComponent` 要求调用方传入 `ComponentCatalog`
+  （由上层用 C2 的 `loadComponentCatalog` 构建，agent-sdk **不自行 import 项目脚本**）；
+  类型未注册 → `COMPONENT_NOT_FOUND`（hint 列出可用类型）；写入前用
+  `catalog.validateInstance(type, raw, { pathPrefix })` 校验，**schema 外的字段即 `SCHEMA_VIOLATION`**，不静默丢弃。
+  场景级 / 实体级操作（`createScene` / `updateScene` / `addEntity` / `updateEntity`）在数据里出现组件实例时
+  同样**必须**传 `catalog`，否则 `VALIDATION_FAILED`（不静默跳过组件校验）。
+- **props 默认值策略**：新增组件**只落盘调用方显式给出的字段**，**不**用 `catalog.resolveProps` 补齐默认值。
+  理由：① 场景文件不塞满默认值，diff 干净、回滚易审查；② 组件 `defaults` 变更不会让全项目场景文件集体漂移
+  （默认值是代码事实，不是场景数据）；③ 运行时由组件定义补齐，语义等价；④ 与规范化 JSON「不按 `default` 省略字段」
+  的规则互不冲突。需要完整 props 时由调用方显式调 `catalog.resolveProps(type, raw)`（只读，不落盘）。
+- **UID 双轨**（09 §4）：`createScene` 在**同一个事务**里写场景文件与 `.vento/uids.json`（登记新场景 UID）；
+  任何写操作在提交前用引用扫描拒绝「只写 `path` 不写 `uid`」的引用（`VALIDATION_FAILED`）。
+  引用的**存在性**校验仍属 Validator 编排，不在本层。
+- **错误码使用**：场景不存在 / 组件操作缺 catalog / Patch 失败 / 指针与结构问题 → `VALIDATION_FAILED`；
+  实体不存在 → `ENTITY_NOT_FOUND`；组件类型未注册或实体上没有该组件实例 → `COMPONENT_NOT_FOUND`；
+  id 重复 → `ID_CONFLICT`；组件实例不合 Schema → `SCHEMA_VIOLATION`。
+- **操作日志**：`OperationKind` 目前只有 `init / format / fix-refs / rollback / transaction`，
+  本切片的场景 / 实体 / 组件操作统一记为 `transaction`。
+
 ### 2.2 统一错误码
 
 | 错误码 | 含义 |
@@ -130,6 +169,7 @@ export interface ProjectApi {
 | `SCHEMA_VIOLATION` | 数据不符合 Schema |
 | `ASSET_NOT_FOUND` | 引用的资源不存在 |
 | `ENTITY_NOT_FOUND` | 实体不存在 |
+| `SCENE_NOT_FOUND` | 场景不存在（按场景 id 定位不到场景文件；2026-12-15 补充） |
 | `COMPONENT_NOT_FOUND` | 组件类型未注册 |
 | `ID_CONFLICT` | ID 重复 |
 | `VERSION_MISMATCH` | 项目版本不受支持，需迁移 |

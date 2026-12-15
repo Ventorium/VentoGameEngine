@@ -14,6 +14,9 @@
  * - `project/`：项目加载、内存模型、事务与原子写入、操作日志与回滚、项目级操作
  * - `components/`：项目组件定义的 Schema 派生与实例校验
  * - `scripts/`：项目脚本静态检查（平台专有 API / 动态代码 / CommonJS / 直接读写项目文件）
+ * - `patch/`：JSON Patch（RFC 6902 子集，零依赖）
+ * - `scene-ops/`：场景 / 实体 / 组件写操作（全部走 Project 事务）
+ * - `validate/`：Validator 编排（零写入；未实现的检查显式报告为 skipped）
  */
 
 export * from './schema';
@@ -22,4 +25,7 @@ export * from './uid';
 export * from './project';
 export * from './components';
 export * from './scripts';
+export * from './patch';
+export * from './scene-ops';
+export * from './validate';
 export type * from './generated';

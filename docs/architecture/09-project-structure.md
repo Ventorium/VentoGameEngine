@@ -327,6 +327,46 @@ export default defineComponent({
 
 **校验失败不产生任何磁盘写入**（见 [06](06-agent-api.md) §2.1）。
 
+### 10.1 各检查项的落地状态（P0 切片 D2，`packages/agent-sdk/src/validate/`）
+
+`validateProject(fs, options)` 只使用 `ProjectFs` 的只读方法，**零写入**；任何一项失败都不中断后续检查，
+结果为 `{ ok, errors[], warnings[], skipped[], stats }`，`ok` 仅当 `errors` 为空。
+**没有实现的检查必须出现在 `skipped: [{ check, reason }]` 里，不允许静默通过。**
+检查项 id 与状态由 `CHECKS` 常量表登记（`src/validate/checks.ts`）。
+
+| 检查项 id | 状态 | 说明 |
+|---|---|---|
+| `directory-structure` | 已实现 | 约定目录缺失 → 错误；未知顶层目录 → 警告（`extensions` 登记的除外）；约定数据目录里不符合命名约定的文件 → 警告 |
+| `json-schema` | 已实现 | `SchemaRegistry` + `specs/`；未知 / 过高的 `version` → `VERSION_MISMATCH` + 迁移提示；JSON 解析失败 → `SCHEMA_VIOLATION`（带行列号） |
+| `json-canonical` | 已实现 | `isCanonical`（与 `vento fmt` 同一个序列化器）；不规范化 → 错误 + `vento fmt` 提示 |
+| `uid-consistency` | 已实现 | UID 表冲突 → `ID_CONFLICT`；已登记但文件不存在 → `ASSET_NOT_FOUND`；磁盘上有但未登记 → **警告** |
+| `reference-integrity` | 已实现 | 复用 `src/project/refs.ts` 的 `collectReferences`；只写 path 不写 uid → `VALIDATION_FAILED`；uid 未登记 → `ASSET_NOT_FOUND`；path 与表不一致 → `VALIDATION_FAILED`（提示 `vento fix-refs`） |
+| `asset-existence` | 已实现 | uid 解析出的目标文件必须存在；引用 `assets/src/` 源文件 → **警告** |
+| `script-platform-api` | 已实现 | 复用 C2 的 `scanScript` / `scanScriptTree`，保留行号列号 |
+| `component-definition` | 已实现 | `catalog.checkDefinition(type)` + catalog 加载期问题 |
+| `component-instance` | 已实现 | `catalog.validateInstance(type, raw, { pathPrefix })`；类型未注册 → `COMPONENT_NOT_FOUND` |
+| `scene-semantics` | 已实现 | 实体 id 场景内唯一、`parent` 存在且无环（每环只报一次）、场景 id 项目内唯一、`entry` 必须是场景文件 |
+| `bundle-budget` | 已实现（仅警告） | `includes` 文件字节数汇总；缺 `estimatedBytes` / `priority` 时**明确报「未检查」警告**，不伪造通过 |
+| `shader-wgsl-lint` | **显式跳过** | WGSL linter 属 P1（ADR-0008），本切片无着色器静态检查器 |
+| `min-feature-level` | **显式跳过** | 需要 P1 的 Capability 数据 |
+| `services-availability` | **显式跳过** | 商业化能力实现后置（ADR-0013） |
+| `services-schema` | **显式跳过** | `specs/` 目前没有 services Schema（商业化配置后置，ADR-0013）；services 文件仍做严格解析与规范化检查 |
+| `ad-placement-refs` | **显式跳过** | 广告点位配置与 services Schema 一起后置（ADR-0013） |
+
+条件跳过（同样进 `skipped`）：未注入组件 catalog（`componentCatalog` / `loadComponents` / `projectRoot`）时
+`component-definition` 与 `component-instance` 显式跳过；UID 表不可用时 `reference-integrity` 与
+`asset-existence` 显式跳过（避免产出误导性错误）。
+
+已知口径（实现事实，非规范变更）：
+
+- Validator 重新只读读盘，不复用 `Project` 的内存模型 —— `loadProject` 遇到任何错误即整体失败，
+  而 Validator 必须收集全部错误。
+- 组件 catalog 与脚本扫描器均可注入；未注入脚本扫描器时用 `ProjectFs` + `scanScript` 做等价扫描
+  （同一套规则与 issue 形状），因此内存文件系统 / MCP 沙箱同样可校验。
+- Bundle 体积按 **UTF-8 文本字节数**统计（`ProjectFs` 只有文本读接口），二进制资源为近似值，消息里如实说明。
+- 错误结构在 C1 的 `{ code, path, pointer, message, hint? }` 上增加 `severity`、`check`，
+  脚本类问题另带 `line` / `column`。
+
 ## 11. Agent 与项目的关系
 
 - **Agent 只通过 Project API 修改项目**（[06](06-agent-api.md)）。
