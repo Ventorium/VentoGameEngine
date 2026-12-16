@@ -27,6 +27,7 @@ import { cmdComponents, cmdComponentAdd, cmdComponentRemove, cmdComponentUpdate 
 import { cmdEntityAdd, cmdEntityRemove, cmdEntityUpdate } from './commands-scene';
 import { cmdSceneCreate, cmdSceneInspect, cmdSceneUpdate } from './commands-scene';
 import { cmdFormat, cmdFixRefs, cmdGetSchema, cmdInit, cmdInspect, cmdLog, cmdRollback, cmdValidate } from './commands-project';
+import { cmdBuild } from './commands-build';
 import { emit, failureEnvelope, type JsonEnvelope, type TextLine } from './output';
 import { failOutcome, type CommandContext, type CommandOutcome, type CommandHandler } from './context';
 
@@ -190,13 +191,28 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     handler: cmdComponentRemove,
     write: true,
   },
+  build: {
+    group: '构建',
+    summary: '校验目标/渠道组合并生成平台配置与构建产物清单',
+    spec: {
+      flags: [
+        ...projectFlags,
+        f('target', '<name>', '项目清单 targets 中声明的目标名（与 --platform/--channel 二选一）'),
+        f('platform', '<platform>', '运行平台（如 browser / wechat；需与 --channel 搭配）'),
+        f('channel', '<channel>', '发行渠道（缺省 none；未实现组合会报错并列出可用组合）'),
+        f('out', '<dir>', '输出目录（缺省项目根下 builds/<targetName>）'),
+        b('dry-run', '只校验与规划，不写入产物'),
+      ],
+      positionals: [],
+    },
+    handler: cmdBuild,
+  },
 };
 
 /** 本波未实现、但用户可能尝试的命令（给出明确提示而不是"未知命令"）。 */
 const UNIMPLEMENTED: Readonly<Record<string, string>> = {
   mcp: 'MCP Server 推迟到 CLI 稳定之后（见 docs/roadmap.md 的 2026-12-15 决议）',
   dev: '开发服务器依赖 P1 渲染能力',
-  build: '构建依赖 P1 渲染与打包能力',
   run: '运行游戏依赖 P1 运行态',
   test: '运行态测试依赖 P1 运行态',
   screenshot: '截图依赖 P1 渲染后端',
@@ -205,11 +221,11 @@ const UNIMPLEMENTED: Readonly<Record<string, string>> = {
   services: '平台服务实现属 P4/P5（ADR-0013）',
 };
 
-const HELP_GROUPS = ['项目', '场景', '实体', '组件'] as const;
+const HELP_GROUPS = ['项目', '场景', '实体', '组件', '构建'] as const;
 
 function printGeneralHelp(): void {
   const lines: string[] = [
-    'vento — VentoGame 命令行工具（P0：项目与场景编辑）',
+    'vento — VentoGame 命令行工具（项目、场景编辑与构建）',
     '',
     '用法：vento <command> [options]',
     '',

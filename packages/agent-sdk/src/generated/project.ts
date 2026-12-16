@@ -31,6 +31,12 @@ export type VentoProject = {
   "quality"?: VentoProjectQualityConfig;
   /** 约定目录之外的扩展目录登记，必须写明用途（§2.1）。 */
   "extensions"?: Record<string, unknown>;
+  /** 构建目标声明（目标名 → { platform, channel, ... }）；docs/architecture/08-platform-services.md §6。vento build 按 --target 或 --platform/--channel 解析并校验已实现组合。 */
+  "targets"?: Record<string, VentoProjectTargetConfig>;
+  /** 屏幕朝向（微信 game.json 的 deviceOrientation 等）。 */
+  "deviceOrientation"?: "portrait" | "landscape" | "landscapeLeft" | "landscapeRight";
+  /** 项目级默认朝向（别名，target 级 deviceOrientation 优先）。 */
+  "orientation"?: "portrait" | "landscape" | "landscapeLeft" | "landscapeRight";
 };
 
 /** 单个运行平台的配置。 */
@@ -47,10 +53,38 @@ export type VentoProjectPlatformConfig = {
   "minFeatureLevel"?: number;
   /** 平台分包边界（微信 game.json 的 subpackages 由它生成）。 */
   "subpackages"?: string[];
+  /** 平台级默认朝向（target 级 deviceOrientation 优先）。 */
+  "deviceOrientation"?: "portrait" | "landscape" | "landscapeLeft" | "landscapeRight";
 };
 
 /** 画质与性能目标。 */
 export type VentoProjectQualityConfig = {
   /** 目标帧率。 */
   "targetFPS"?: number;
+};
+
+/** 单个构建目标（平台 + 渠道 + 目标级覆盖配置）。字段级约束由 @ventogame/packager 复核并与构建矩阵/服务能力校验结合。 */
+export type VentoProjectTargetConfig = {
+  /** 运行平台标识（browser / wechat / android-webview / douyin 等）。 */
+  "platform": string;
+  /** 发行渠道标识（缺省 none）。 */
+  "channel"?: string;
+  /**
+   * 渲染后端选择（auto 仍做能力检测；显式 webgpu 失败不静默降级）。
+   * @default "auto"
+   */
+  "backend"?: "auto" | "webgpu" | "webgl2";
+  /**
+   * 最低 Feature Level。
+   * @default 0
+   */
+  "minFeatureLevel"?: number;
+  /** 平台分包边界（微信 game.json 的 subpackages 由它生成；列出 bundles/*.bundle.json 路径）。 */
+  "subpackages"?: string[];
+  /** 声明为独立分包的分包 bundle 路径（须为 subpackages 子集；仅支持独立分包的平台）。 */
+  "independentSubpackages"?: string[];
+  /** 目标朝向（微信 game.json 的 deviceOrientation；缺省 portrait）。 */
+  "deviceOrientation"?: "portrait" | "landscape" | "landscapeLeft" | "landscapeRight";
+  /** deviceOrientation 的别名（同时给出时必须一致）。 */
+  "orientation"?: "portrait" | "landscape" | "landscapeLeft" | "landscapeRight";
 };

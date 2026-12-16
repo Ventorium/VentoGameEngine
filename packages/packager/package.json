@@ -1,0 +1,17 @@
+{
+  "name": "@ventogame/packager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 平台资源分包打包器：构建目标/渠道组合校验、bundle 分包规划、微信 game.json 生成与确定性构建清单（纯 TS，无 Node/DOM/fs 全局，无第三方依赖）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/agent-sdk": "workspace:*",
+    "@ventogame/core": "workspace:*"
+  }
+}

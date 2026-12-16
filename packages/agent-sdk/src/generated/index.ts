@@ -9,7 +9,7 @@ export type { AssetRef } from './asset-ref';
 export type { VentoBundle } from './bundle';
 export type { ComponentSchema, ComponentSchemaTypeName } from './component-schema';
 export type { VentoEnv, VentoEnvTimeOfDay, VentoEnvWeather } from './env';
-export type { VentoProject, VentoProjectPlatformConfig, VentoProjectQualityConfig } from './project';
+export type { VentoProject, VentoProjectPlatformConfig, VentoProjectQualityConfig, VentoProjectTargetConfig } from './project';
 export type { VentoResource } from './resource';
 export type { VentoScene, VentoSceneCamera, VentoSceneEntity } from './scene';
 export type { UidTable, UidTableUidEntry } from './uids';

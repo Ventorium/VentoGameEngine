@@ -16,6 +16,7 @@
     "test:ts": "bun test",
     "test:rust": "cargo test --workspace",
     "bench": "bun run tools/bench-wasm-math.ts",
+    "bench:path": "bun run tools/bench-wasm-path.ts",
     "vento": "bun run tools/cli/main.ts",
     "gen:schema-types": "bun run tools/gen-schema-types.ts",
     "check:schema-types": "bun run tools/gen-schema-types.ts --check",
@@ -24,7 +25,7 @@
     "example:sprite": "bun run examples/sprite-batch-null/main.ts",
     "example:rpg": "bun run examples/rpg-headless/main.ts",
     "example:commercial": "bun run examples/commercial-headless/main.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/platform/tsconfig.json --noEmit && tsc -p packages/scene/tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/graphics/tsconfig.json --noEmit && tsc -p packages/renderer-2d/tsconfig.json --noEmit && tsc -p packages/input/tsconfig.json --noEmit && tsc -p packages/wasm/runtime/tsconfig.json --noEmit && tsc -p packages/wasm/math/tsconfig.json --noEmit && tsc -p packages/agent-sdk/tsconfig.json --noEmit && tsc -p packages/platform-services/tsconfig.json --noEmit && tsc -p packages/assets/tsconfig.json --noEmit && tsc -p packages/remote-assets/tsconfig.json --noEmit && tsc -p packages/environment/tsconfig.json --noEmit && tsc -p packages/assets-graphics/tsconfig.json --noEmit && tsc -p packages/environment-renderer/tsconfig.json --noEmit && tsc -p packages/environment-audio/tsconfig.json --noEmit && tsc -p packages/rpg/tsconfig.json --noEmit && tsc -p packages/channel-mock/tsconfig.json --noEmit && tsc -p packages/channel-contract/tsconfig.json --noEmit && tsc -p packages/channel-wechat/tsconfig.json --noEmit && tsc -p packages/text/tsconfig.json --noEmit && tsc -p packages/renderer-tilemap/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/platform/tsconfig.json --noEmit && tsc -p packages/scene/tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/graphics/tsconfig.json --noEmit && tsc -p packages/renderer-2d/tsconfig.json --noEmit && tsc -p packages/input/tsconfig.json --noEmit && tsc -p packages/wasm/runtime/tsconfig.json --noEmit && tsc -p packages/wasm/math/tsconfig.json --noEmit && tsc -p packages/agent-sdk/tsconfig.json --noEmit && tsc -p packages/platform-services/tsconfig.json --noEmit && tsc -p packages/assets/tsconfig.json --noEmit && tsc -p packages/remote-assets/tsconfig.json --noEmit && tsc -p packages/environment/tsconfig.json --noEmit && tsc -p packages/assets-graphics/tsconfig.json --noEmit && tsc -p packages/environment-renderer/tsconfig.json --noEmit && tsc -p packages/environment-audio/tsconfig.json --noEmit && tsc -p packages/rpg/tsconfig.json --noEmit && tsc -p packages/channel-mock/tsconfig.json --noEmit && tsc -p packages/channel-contract/tsconfig.json --noEmit && tsc -p packages/channel-wechat/tsconfig.json --noEmit && tsc -p packages/text/tsconfig.json --noEmit && tsc -p packages/renderer-tilemap/tsconfig.json --noEmit && tsc -p packages/platform-wechat/tsconfig.json --noEmit && tsc -p packages/packager/tsconfig.json --noEmit && tsc -p packages/wasm/path/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/bun": "^1.2.4",

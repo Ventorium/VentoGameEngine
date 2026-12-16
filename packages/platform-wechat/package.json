@@ -1,0 +1,17 @@
+{
+  "name": "@ventogame/platform-wechat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 微信小游戏平台适配器：注入式微信运行时边界（不直接访问全局 wx/DOM/Node），第一阶段默认 WebGL2、WebGPU 显式实验开关，能力如实表达",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/platform": "workspace:*"
+  }
+}

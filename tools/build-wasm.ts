@@ -23,6 +23,7 @@ const TARGET = 'wasm32-unknown-unknown';
 /** 构建清单：模块名 → crate 名与产物文件名。 */
 const MODULES = [
   { module: 'math', crate: 'vento-wasm-math', artifact: 'vento_wasm_math.wasm' },
+  { module: 'path', crate: 'vento-wasm-path', artifact: 'vento_wasm_path.wasm' },
 ] as const;
 
 const REQUIRED_EXPORTS = ['memory', 'vento_abi_version', 'vento_alloc', 'vento_free'] as const;

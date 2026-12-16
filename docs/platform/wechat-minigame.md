@@ -315,3 +315,10 @@ docs/vendor/wechat-minigame/
 - 抓取的是官方 **Markdown 端点**（每个页面右上角"查看 Markdown"），不是 HTML 解析，产物干净。
 - 抓取工具：`tools/fetch-wechat-docs.ts`（增量 / `--force` 全量 / `--dry-run` 只看目录）。
 - **性质是快照，会过期。** 本文（`wechat-minigame.md`）是结论，本地镜像是原始依据；引用数字前必须回官方站点复核。
+
+
+### 9.1.1 Platform Adapter 实现状态（2026-12-16，ADR-0035）
+
+- `@ventogame/platform-wechat` 已实现注入式 `WeChatRuntime` 边界（不直接访问全局 `wx`/DOM/Node；真实胶水层需入口提供）：唯一上屏 Canvas 缓存；**WebGL2 默认** / **WebGPU 显式实验开关**（默认关；开启时 `probeGPU` + `getContext('webgpu')` raw，不创建/不 configure 设备，不自动降级，同 Canvas 上下文 kind 互斥）；`getWindowInfo` 优先 + `safeArea` 内边距逻辑像素映射；帧/生命周期/存储/文件/网络/触摸/音频/分包能力如实、显式 `dispose`。
+- 证据等级 1（fake runtime 65 项）；**未在微信开发者工具或真机验证**；真实胶水层、rAF/锁帧、横竖屏 safeArea、触摸 DPR、InnerAudio/WebAudio 错误码与 iOS 高性能模式、Android WebGPU 初始化顺序等按上文核验项仍待真机确认。
+- `preDownloadPackage` 未实现（当前镜像记录预下载仅支持 workers 分包）；Banner `createBannerAd` 停止维护提示见 §9.1；`@ventogame/channel-wechat` 适配器状态见 ADR-0033。

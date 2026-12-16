@@ -1,0 +1,11 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@ventogame/core": ["../../core/src/index.ts"],
+      "@ventogame/wasm-runtime": ["../runtime/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

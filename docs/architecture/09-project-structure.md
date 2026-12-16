@@ -398,3 +398,6 @@ export default defineComponent({
 - `assets/imported/` 纳入版本管理的体积影响与 LFS 策略。
 - 大型项目（上千资源、上百场景）的校验性能。
 - `vento fmt` 与 `vento fix-refs` 的具体行为定义（规则已由 ADR-0014 钉死，命令行为待定）。
+
+
+- **P5 构建配置（2026-12-16，ADR-0035）**：`specs/project.schema.json` 已新增 `targets`（`{platform, channel?, backend?, minFeatureLevel?, subpackages?, independentSubpackages?, deviceOrientation?, orientation?}`）与顶层/平台级朝向字段，并重新生成 `packages/agent-sdk/src/generated/project.ts`；`platforms` 保留作平台级后端/分包回退配置；`vento build`（`@ventogame/packager`）按 target 声明与实现矩阵校验、生成微信 `game.json`/`build-manifest.json`/`remote-bundles.json`（配置/清单级，非完整可运行包；不写项目源文件）。`services/ads.json` Schema 与 `bundles/*.bundle.json` 已有 Schema；`data/` 业务 RPG 数据仍由 TS 定义。

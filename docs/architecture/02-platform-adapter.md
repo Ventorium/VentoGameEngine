@@ -241,3 +241,9 @@ export interface PlatformCapabilities {
 - 禁止伪造平台不具备的能力（Capability 必须如实）。
 - 禁止在适配层里实现平台服务（广告/登录/更新等归 Platform Services）。
 - 禁止假定 WebGPU 具备 MRT / 异步管线编译 / Timestamp Query / `popErrorScope`。
+
+
+### 平台适配器实现状态（2026-12-16，ADR-0035）
+
+- `@ventogame/platform-wechat`（P5，注入式 `WeChatRuntime` 边界，不访问全局 `wx`/DOM/Node）：第一阶段默认 WebGL2（`canvas.getContext('webgl2')` raw），WebGPU 为显式实验开关（默认 false；开启时 `probeGPU`/`getContext('webgpu')` raw，不创建/不 configure 设备，不自动降级，同一 Canvas 不同 kind 互斥）；上屏 Canvas 首次调用 `createCanvas` 并缓存唯一实例；`getWindowInfo` 优先、safeArea 映射逻辑像素内边距；帧（rAF 注入或上屏 Canvas 回退）、生命周期、存储、文件、网络（`wx.request` 回调/Promise）、触摸归一化、流式 InnerAudio/WebAudio（若可用）与分包加载均经注入 runtime；能力按 runtime 方法存在性如实声明；65 项 fake runtime 等级 1，**真实微信胶水层/真机未验证**（详见 ADR-0035 与 `docs/platform/wechat-minigame.md`）。
+- 尚未实现：Android WebView Platform/Bridge、抖音小游戏 Platform Adapter（官方文档待核验）、浏览器/微信/真机性能验证。

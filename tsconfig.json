@@ -26,7 +26,10 @@
       "@ventogame/channel-contract": ["./packages/channel-contract/src/index.ts"],
       "@ventogame/channel-wechat": ["./packages/channel-wechat/src/index.ts"],
       "@ventogame/text": ["./packages/text/src/index.ts"],
-      "@ventogame/renderer-tilemap": ["./packages/renderer-tilemap/src/index.ts"]
+      "@ventogame/renderer-tilemap": ["./packages/renderer-tilemap/src/index.ts"],
+      "@ventogame/platform-wechat": ["./packages/platform-wechat/src/index.ts"],
+      "@ventogame/packager": ["./packages/packager/src/index.ts"],
+      "@ventogame/wasm-path": ["./packages/wasm/path/src/index.ts"]
     }
   },
   "include": ["tools/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"]

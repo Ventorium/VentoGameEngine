@@ -6,7 +6,12 @@
   "version": 1,
   "type": "object",
   "additionalProperties": false,
-  "required": ["vento", "id", "name", "entry"],
+  "required": [
+    "vento",
+    "id",
+    "name",
+    "entry"
+  ],
   "properties": {
     "$schema": {
       "type": "string",
@@ -16,7 +21,9 @@
       "type": "string",
       "description": "项目清单格式版本（与 Schema version 对应），用于 Migration。",
       "pattern": "^[0-9]+\\.[0-9]+$",
-      "examples": ["0.1"]
+      "examples": [
+        "0.1"
+      ]
     },
     "id": {
       "type": "string",
@@ -36,12 +43,22 @@
     "platforms": {
       "type": "object",
       "description": "按运行平台覆盖后端选择与最低 Feature Level。不覆盖能力检测本身。",
-      "additionalProperties": { "$ref": "#/$defs/platformConfig" },
+      "additionalProperties": {
+        "$ref": "#/$defs/platformConfig"
+      },
       "properties": {
-        "web": { "$ref": "#/$defs/platformConfig" },
-        "android": { "$ref": "#/$defs/platformConfig" },
-        "wechat": { "$ref": "#/$defs/platformConfig" },
-        "douyin": { "$ref": "#/$defs/platformConfig" }
+        "web": {
+          "$ref": "#/$defs/platformConfig"
+        },
+        "android": {
+          "$ref": "#/$defs/platformConfig"
+        },
+        "wechat": {
+          "$ref": "#/$defs/platformConfig"
+        },
+        "douyin": {
+          "$ref": "#/$defs/platformConfig"
+        }
       }
     },
     "services": {
@@ -71,6 +88,33 @@
       "type": "object",
       "description": "约定目录之外的扩展目录登记，必须写明用途（§2.1）。",
       "additionalProperties": true
+    },
+    "targets": {
+      "type": "object",
+      "description": "构建目标声明（目标名 → { platform, channel, ... }）；docs/architecture/08-platform-services.md §6。vento build 按 --target 或 --platform/--channel 解析并校验已实现组合。",
+      "additionalProperties": {
+        "$ref": "#/$defs/targetConfig"
+      }
+    },
+    "deviceOrientation": {
+      "type": "string",
+      "enum": [
+        "portrait",
+        "landscape",
+        "landscapeLeft",
+        "landscapeRight"
+      ],
+      "description": "屏幕朝向（微信 game.json 的 deviceOrientation 等）。"
+    },
+    "orientation": {
+      "type": "string",
+      "enum": [
+        "portrait",
+        "landscape",
+        "landscapeLeft",
+        "landscapeRight"
+      ],
+      "description": "项目级默认朝向（别名，target 级 deviceOrientation 优先）。"
     }
   },
   "$defs": {
@@ -82,7 +126,11 @@
         "backend": {
           "type": "string",
           "description": "渲染后端选择。auto 仍会做能力检测；显式指定 webgpu 时失败即报错，不静默降级。",
-          "enum": ["auto", "webgpu", "webgl2"],
+          "enum": [
+            "auto",
+            "webgpu",
+            "webgl2"
+          ],
           "default": "auto"
         },
         "minFeatureLevel": {
@@ -95,7 +143,20 @@
         "subpackages": {
           "type": "array",
           "description": "平台分包边界（微信 game.json 的 subpackages 由它生成）。",
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deviceOrientation": {
+          "type": "string",
+          "enum": [
+            "portrait",
+            "landscape",
+            "landscapeLeft",
+            "landscapeRight"
+          ],
+          "description": "平台级默认朝向（target 级 deviceOrientation 优先）。"
         }
       }
     },
@@ -108,6 +169,79 @@
           "type": "number",
           "description": "目标帧率。",
           "exclusiveMinimum": 0
+        }
+      }
+    },
+    "targetConfig": {
+      "type": "object",
+      "description": "单个构建目标（平台 + 渠道 + 目标级覆盖配置）。字段级约束由 @ventogame/packager 复核并与构建矩阵/服务能力校验结合。",
+      "additionalProperties": false,
+      "required": [
+        "platform"
+      ],
+      "properties": {
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "description": "运行平台标识（browser / wechat / android-webview / douyin 等）。"
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "发行渠道标识（缺省 none）。"
+        },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "webgpu",
+            "webgl2"
+          ],
+          "default": "auto",
+          "description": "渲染后端选择（auto 仍做能力检测；显式 webgpu 失败不静默降级）。"
+        },
+        "minFeatureLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "default": 0,
+          "description": "最低 Feature Level。"
+        },
+        "subpackages": {
+          "type": "array",
+          "description": "平台分包边界（微信 game.json 的 subpackages 由它生成；列出 bundles/*.bundle.json 路径）。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "independentSubpackages": {
+          "type": "array",
+          "description": "声明为独立分包的分包 bundle 路径（须为 subpackages 子集；仅支持独立分包的平台）。",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "deviceOrientation": {
+          "type": "string",
+          "enum": [
+            "portrait",
+            "landscape",
+            "landscapeLeft",
+            "landscapeRight"
+          ],
+          "description": "目标朝向（微信 game.json 的 deviceOrientation；缺省 portrait）。"
+        },
+        "orientation": {
+          "type": "string",
+          "enum": [
+            "portrait",
+            "landscape",
+            "landscapeLeft",
+            "landscapeRight"
+          ],
+          "description": "deviceOrientation 的别名（同时给出时必须一致）。"
         }
       }
     }

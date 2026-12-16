@@ -183,3 +183,9 @@ packages/wasm/<module>/
 - 禁止缓存 `memory.buffer` 视图跨调用使用。
 - 禁止在无性能证据时启用 WASM 模块。
 - 禁止把简单业务逻辑迁入 WASM。
+
+
+### 模块实现状态（2026-12-16，ADR-0035）
+
+- `math`（既有）：`@ventogame/wasm-math` 2D 仿射批量变换；宿主机基准 1000 点 5.53x、10k–1M 点 0.73x–0.84x（仅工具链证据，非平台性能）。
+- `path`（P5 新增，文档早期清单中的 `navigation` 对应模块）：`@ventogame/wasm-path`（`packages/wasm/path`，crate `vento-wasm-path`）手写 C ABI 的网格 A*（4/8 向禁穿角、整数代价、单查询 `vento_path_find` + 批量 `vento_path_find_batch`、状态码 0/1/2/3/4，无 Global 导出），TS 回退 `TsPathfinder`/`findPathTs`/`findPathsTs` 与 `WasmPathfinder`/`createPathfinder`（ABI 校验、缓冲池、批量分块、失败回退）；`path.wasm` 23.94 KB / `.wasm.br` 8.67 KB；23 项测试；宿主机 benchmark WASM 仅 1.07x–1.37x，**低于本文 §6 ≥2x 启用门槛，未在业务/核心启用**；未在 Web/微信真机实测，目标平台基准未完成。

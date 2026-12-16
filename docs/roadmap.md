@@ -1,6 +1,6 @@
 # 路线图与进度
 
-> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（核心 2D 渲染/WebGL2/WebGPU/真实双后端 Demo 已完成；手机 H5/微信真机、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 核心与验收级集成完成（生产化平台持久化存储/Studio/热更新后置）；P3 核心与真实双后端环境 Demo 完成（headless Chrome 36/36，等级 2 本机，非真机/微信；实例化粒子/真实音频播放待后续）；P4 武侠 RPG 业务框架、商业化运行时与视觉验收已落地（`@ventogame/rpg`、AdState、RewardGuard、ads Schema、Mock 与 WeChat 适配器同组契约、`@ventogame/text`、`@ventogame/renderer-tilemap`、SpriteAnimation；真实 headless Chrome WebGPU+WebGL2 RPG 视觉 Demo 6 阶段 41/41、tolerance 0 零差异，等级 2 本机；真机广告/服务端奖励校验未完成）；下一步 P5 跨平台与 WASM / 真机验证）**
+> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（核心 2D/WebGL2/WebGPU/真实双后端 Demo 已完成；手机 H5/微信真机、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 核心与验收级集成完成；P3 核心与真实双后端环境 Demo 完成（等级 2 本机）；P4 业务框架/商业化运行时/文字/瓦片/动画/RPG 视觉 Demo 完成（Headless 等级 1 + headless Chrome 双后端 41/41 等级 2；真机广告/服务端校验未做）；P5 部分落地（微信 Platform Adapter 注入式等级 1、packager + `vento build` 配置/分包/预算/清单等级 1、WASM 寻路可选模块宿主机基准 1.07x–1.37x 未达 2x 门槛；Android WebView/抖音/真实微信胶水层/真机验收/完整二进制打包未完成）；下一步真机/跨平台与 P6 3D**
 
 > **优先级原则：引擎是本，商业化是末。** 商业化能力在 P0–P3 只落接口，不落实现（[ADR-0013](adr/0013-commercialization-interface-only.md)）。
 
@@ -85,7 +85,7 @@
 > Capability 集合与 L0–L3 Feature Level 推导、Null 后端与状态机、RenderTarget 抽象、RenderGraph（依赖排序 / 单项 Capability 降级 / clear / 降级事件默认经 `device.events` / target-input 重叠与归属存活校验）、
 > L0 命令流 id 化（ADR-0015）、独立 TransientTargetPool；最小构建期着色器链（`bun run build:shaders`，naga 31.0.1，产物 gitignore）；
 > 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind；G2b：WebGL2 资源与管线（buffer / texture / sampler / shader / pipeline / BindGroup / FBO RenderTarget / colorTexture / resize / destroy / context loss 终态；`api/validation.ts` 单份校验）；G2c：WebGL2 draw 与状态（帧状态机、Pass / viewport / scissor、blend / cull / depth、动态 VAO、draw / drawIndexed / instancing、UBO + sampler 绑定、baseVertex / firstInstance 仿真、索引偏移对齐；[ADR-0019](adr/0019-renderer-l0-draw-contract.md)）；Engine 可选 `EngineRenderer` 渲染回调（渲染实现由调用方注入，engine 不依赖 graphics）。
-> 累计 **2809** 项 TS 测试（145 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`、`bun run example:sprite`；
+> 累计 **2977** 项 TS 测试（153 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`、`bun run example:sprite`；
 > 真实浏览器验证：`bun run tools/spikes/webgl2-pixels/run.ts --json`（Chrome 159 headless，ANGLE Metal 与 SwiftShader 均 **11/11 通过**：FBO / UBO / texture+sampler / viewport / scissor / blend / depth / 多 Pass `colorTexture` / resize / `readPixels`；`tests/webgl2-pixels-spike.test.ts` 14 项静态契约；证据等级 2，不等于真机）；`tools/spikes/web-2d-demo` 在 Chrome 159 / ANGLE Metal 上 **27/27 通过**（BrowserPlatform → WebGL2GraphicsDevice → 生成 sprite 着色器 → Camera/SpriteBatch/RenderGraph → Engine/EngineRenderer → InputState 真实 CDP 输入 → readPixels/PNG；`tests/web-2d-demo-spike.test.ts` 21 项静态契约；修复 2 个生产缺陷并加入 `tests/webgl2-buffer-targets.test.ts` 6 项回归）；`tools/spikes/webgl2-smoke` 保留 context / limits / stride 证据。
 > **下一组切片**：WebGPU mipmap 生成集成（真实 Chrome raw 验证，checks 26/26）+ P2 资源管理核心包 `@ventogame/assets`（八态/依赖/引用/预加载/LRU/预算/GPU 表，90 项）+ asset-compiler / remote-assets（本地 HTTP/文件系统 spike 49/49）+ 资源管线集成验收（15 项/30 轮场景切换）+ WebGPU `writeTexture` 帧内 COW（21 项 fake + 真实 Demo 26/26 回归）已完成（2026-12-16）。接下来推进 P3 动态环境系统；P1/P2 剩余：手机 H5 / Android WebView / iOS Safari / 微信抖音真机验证、输入/音频真机验证、context restore、R8/RG8 真实驱动 mipmap 与同帧多写像素验证、生产化 GraphicsDevice 上传适配器、浏览器/小游戏持久化存储适配器；Studio/热更新按路线图后置，商业化平台服务按 ADR-0013 推迟 P4/P5。
 
@@ -155,30 +155,30 @@
 - [x] 广告点位全部来自 `services/ads.json` 声明；广告期间主循环正确挂起与恢复——`examples/commercial-headless` 真实读取并由 agent-sdk Schema 校验 `services/ads.json`（4 点位），四态按 `outcome` 穷尽处理；真实 Engine AdState 实测 `framesDuringAd=0/fixedStepsDuringAd=0/renderCallsDuringAd=0/pendingFrameRequestsWhileAd=0`，退出后恢复；重复 enter/exit 幂等；`gameplayStateCalls` 精确序列；`tests/p4-commercial-acceptance.test.ts` 22 项/650 断言通过（等级 1：Mock 渠道 + 假帧调度 + 虚拟时钟 + fake 钩子，非真机/真实广告 SDK；ADR-0033）
 - [x] `mock` 渠道四种 outcome 均可脚本化触发，且与真实渠道通过同一组契约测试——`channel-mock` 四态 FIFO 脚本（viewed/dismissed/not_shown/error）+ confirm/preload/banner/history；`channel-wechat` fake SDK 驱动四态/确认/preload/banner；两者均通过 `@ventogame/channel-contract` `runAdsContractSuite`（含通用不变量与正反例自检；聚焦 144 项通过）；**WeChat 为伪造 SDK 证据等级 1，真机/真实流量主广告位未验证；其他渠道 P5**
 
-### P5 — 跨平台与 WASM ⬜
+### P5 — 跨平台与 WASM 🟡（微信适配器/打包器/可选 WASM 等级 1 已落地；真机与完整打包未完成）
 
 实现：
 
-- [ ] Android WebView 容器（Kotlin）—— **WebGPU 优先 / WebGL2 降级，与 Web 同构**（[ADR-0011](adr/0011-android-native-render-escalation.md)：这是 Android 当前唯一排期路线）
-- [ ] 微信小游戏 Platform Adapter（**第一阶段默认 WebGL2，WebGPU 为实验开关**）
-- [ ] 抖音小游戏 Platform Adapter（**先完成官方文档核验**）
+- [ ] Android WebView 容器（Kotlin）—— **WebGPU 优先 / WebGL2 降级，与 Web 同构**（[ADR-0011](adr/0011-android-native-render-escalation.md)：这是 Android 当前唯一排期路线）；**未实现**（无 Android 工具链/真机；`android-webview` 组合在构建矩阵中显式未支持）
+- [x] 微信小游戏 Platform Adapter（**第一阶段默认 WebGL2，WebGPU 为实验开关**）——`@ventogame/platform-wechat`：注入式 `WeChatRuntime` 边界（不访问全局 `wx`/DOM/Node）、上屏 Canvas 唯一缓存、WebGL2 默认 `getContext('webgl2')`/WebGPU 实验开关（默认关闭，开启时 `probeGPU` + `getContext('webgpu')` raw，不创建/不 configure 设备、不自动降级、同 Canvas kind 互斥）、屏幕信息/safeArea 内边距、帧/生命周期/存储/FS/网络/输入/音频/分包能力如实、错误映射/显式 dispose；`tests/platform-wechat*.test.ts` 65 项（fake runtime 等级 1，ADR-0035）；**真实微信胶水层/真机验证未做**（`docs/platform/wechat-minigame.md` 已记录适配器状态与待复核项）
+- [ ] 抖音小游戏 Platform Adapter（**先完成官方文档核验**）——**未实现**；`docs/platform/douyin-minigame.md` 仍为部分核验（WebGPU/WASM/分包/插屏等未知）
 - [ ] **渠道实现（按项目实际声明的 `targets` 逐个实现，不做未声明的渠道）**：
-      - `wechat`（广告 / 登录 / 更新 / 合规 / 开放数据域 / 远程资源）
-      - `none` / `adsense` / `poki` / `crazygames` / `gamedistribution` / `yandex` / 国内聚合 —— **选做，按需**
-      - `admob-webview`（Ad Placement API + GMA SDK 注册 WebView）
-      - 含按渠道生成构建变体（CrazyGames 压缩构建 + sitelock、AdSense 同 document、门户 SDK script 注入）
-- [ ] WASM 可选模块（Rust，手写 C ABI）
-- [ ] 平台资源加载与分包（从 `bundles/` 生成 `game.json`）
+      - `wechat`（广告 / 登录 / 更新 / 合规 / 开放数据域 / 远程资源）——广告：`@ventogame/channel-wechat` 注入式 SDK 边界（fake SDK 等级 1，ADR-0033）；登录/更新/合规/开放数据域/远程资源尚未实现，项目 `services` 声明缺服务时 packager 报 `CAPABILITY_UNAVAILABLE`
+      - `none` / `adsense` / `poki` / `crazygames` / `gamedistribution` / `yandex` / 国内聚合 —— **选做，按需**（暂未实现；构建矩阵显式拒绝并列出可用组合）
+      - `admob-webview`（Ad Placement API + GMA SDK 注册 WebView）——未实现（依赖 Android 容器）
+      - 含按渠道生成构建变体（CrazyGames 压缩构建 + sitelock、AdSense 同 document、门户 SDK script 注入）——未实现
+- [x] WASM 可选模块（Rust，手写 C ABI）——`@ventogame/wasm-path`（`packages/wasm/path`，`vento-wasm-path`）：手写 C ABI 的 4/8 向 A*（禁穿角、整数代价、确定性 tie-break、单查询+批量、显式长度/状态码、无 Global 导出）、TS 回退 `TsPathfinder`/`findPathTs`/`findPathsTs`、`WasmPathfinder`/`createPathfinder`（ABI 校验/缓冲池/批量分块/失败回退）、`tools/build-wasm.ts` 构建（path.wasm 23.94 KB/.br 8.67 KB）、`tools/bench-wasm-path.ts`、23 项测试（与 rpg `findPath` 逐格一致、Dijkstra 最短性、ABI/非法输入/分块）；宿主机基准 WASM 仅 1.07x–1.37x **低于 §03 §6 的 ≥2x 启用门槛，未在业务/核心启用，默认 TS 回退**（ADR-0035）；**目标平台 Web/微信真机基准未做**
+- [x] 平台资源加载与分包（从 `bundles/` 生成 `game.json`）——`@ventogame/packager` + `vento build`：`bundles/*.bundle.json` 的 `bundled/subpackage/remote` 分类、target `subpackages` 校验、preloadWith 引用/环/独立分包校验、`name=<id>`/`root=subpackages/<id>/` 确定性生成微信 `game.json`（仅已核实字段 `deviceOrientation`/`subpackages`）、`build-manifest.json`、`remote-bundles.json`、按声明 `estimatedBytes` 估算与微信主包 4MB/整包 30MB/独立分包 4MB 预算门禁（普通分包不限；非实际文件测量；来源本地镜像 2026-12-15 快照，待官方复核）；目标/渠道矩阵 `browser+none`、`wechat+wechat`（仅 ads）已实现，其余显式拒绝并列可用组合；项目 Schema 新增 `targets` 与朝向字段并重新生成类型（移除 CLI shim）；`tests/packager-*.test.ts`/`cli-build.test.ts` 90 项（纯函数/临时项目 CLI 等级 1，ADR-0035）；**不打包真实资源二进制/不生成 game.js/非完整可运行包**
 - [ ] 真机性能优化
 
 验收：
 
-- [ ] 同一项目构建并运行于 Web / Android / 微信小游戏
-- [ ] 抖音小游戏兼容性验证（真机）
-- [ ] WASM 模块有性能证据（TS vs WASM 实测对比）
+- [ ] 同一项目构建并运行于 Web / Android / 微信小游戏——**未完成**：当前 `vento build` 仅生成配置/清单，Android/真实微信运行未验证
+- [ ] 抖音小游戏兼容性验证（真机）——**未完成**（文档待核验、适配器未实现）
+- [ ] WASM 模块有性能证据（TS vs WASM 实测对比）——**仅宿主机基准**：path 1.07x–1.37x（低于 ≥2x 门槛，未启用）；math 复跑 1000 点 5.53x、10k–1M 0.73x–0.84x；**缺少 Web/微信真机目标平台证据，不构成本验收完成**
 - [ ] 真机清单（[wechat-minigame.md](platform/wechat-minigame.md) §12）全部通过
 - [ ] **Android WebView 路径的 P95/P99 帧时间基线已实测**（作为将来是否重新评估原生路线的唯一依据）
-- [ ] 项目声明的每个 `targets` 组合都能构建并跑通（**未声明的不做**）
+- [ ] 项目声明的每个 `targets` 组合都能构建并跑通（**未声明的不做**）——配置/清单级目标解析、矩阵校验与预算门禁已可用（`browser+none`/`wechat+wechat`）；**可运行包构建与真机跑通未完成**
 
 ### 不排期 — Android 原生渲染后端
 
@@ -246,6 +246,7 @@
 - [x] **P1 切片 — WebGPU 真实异步回读（G4b-2b）+ 真实浏览器 WebGPU 可行性 spike + SpriteBatch WGSL 支持**（2026-12-16）：`packages/graphics/src/webgpu/{context,constants,device}.ts` 新增 `WebGPUMapMode`、`mapAsync/getMappedRange/unmap`、`copyTextureToBuffer` 与 copy 描述类型；`WebGPUDevice.readPixelsAsync` 实现 staging（`MAP_READ|COPY_DST`）+ 256 对齐行去 padding + 校验/错误清理，`tests/webgpu-readpixels.test.ts` 35 项（fake 等级 1）；`tools/spikes/webgpu-feasibility` 在 headless Chrome 159 / Apple Metal 真实 WebGPU 上 38/38 checks（canvas `rgba8unorm`、异步回读、对齐、`sprite-batch.wgsl` 编译/绘制像素；等级 2，发现 WebGPU v 方向/UV 需统一）；`packages/renderer-2d` 支持 `language:'wgsl'` 与 `spriteBatchShaderFromWgsl`（`tests/renderer-2d-sprite-batch-wgsl.test.ts` 10 项）。全量 `bun test` 1439 passed / 0 failed（79 文件），`bun run typecheck` 通过；真实 WebGPU 浏览器 38/38 退出码 0。
 - [x] **P1 切片 — 真实 WebGPU 2D Demo + 双后端 golden 对齐（ADR-0026）+ mipmap blit 资产**（2026-12-16）：`examples/web-gpu-demo` + `tools/spikes/web-gpu-demo` 在 headless Chrome 159 / Apple Metal 真实 WebGPU 上 23/23 checks，与同页真实 WebGL2 参考逐像素对比（tolerance 0）`rt-a-scene` / 多 Pass `rt-b-sampled` 均 `mismatchPixels:0`、`maxChannelDelta:0`、hash `9551f4fcf4fb7280`；`captureScreenshotAsync` PNG 0 差异、`canvas.toDataURL` 0 差异；修复 `SpriteBatch` WGSL 变体坐标/UV 适配、WebGPU `writeTexture` 行序归一化、原生 BindGroup 资源句柄、`writeBuffer` 帧内 COW、屏幕 present 回读时序记录；`tests/web-gpu-demo-spike.test.ts` 27 项；`assets/shaders/mipmap-blit.wgsl` + 生成模块 + `tests/mipmap-blit-wgsl.test.ts` 9 项（尚未接入资源层）；WebGL2 既有 Demo 真实回归 27/27、可行性 spike 38/38。全量 `bun test` 1481 passed / 0 failed（81 文件），`bun run typecheck` 通过。
 - [x] **P1 切片 — WebGPU mipmap 生成集成 + 真实 Chrome raw 验证**（2026-12-16）：`WebGPUResources.createTexture` 对 `mipmaps:true` 自动附加 `RENDER_ATTACHMENT | TEXTURE_BINDING`；`writeTexture` 在完整 mip0 上传后懒创建并缓存 blit pipeline（`MIPMAP_BLIT_WGSL`、按格式缓存）、逐级单层 view/bind group、独立 command encoder 多 render pass `draw(3,1,0,0)`、一次 finish+submit、失败 `INTERNAL` 保留 stage/cause 且不缓存失败对象；`tests/webgpu-mipmaps.test.ts` 32 项（fake 等级 1）；`web-gpu-demo` 真实 Chrome raw mipmap 验证（4×4 RGBA8、mipLevelCount 3，mip1 四像素/mip2 平均 0 误差、不镜像、无 validation error），checks 26/26，golden 0 差异/hash 仍 `9551f4fcf4fb7280`；WebGL2 回归 27/27。R8/RG8/RGBA16F 真实驱动未验证，`writeTexture` 帧内 COW 未实现。
+- [x] **P5 切片 — 微信 Platform Adapter + packager/`vento build` + 可选 WASM 寻路**（2026-12-16，ADR-0035）：`packages/platform-wechat` 注入式 `WeChatRuntime` 平台适配器（上屏 Canvas 唯一缓存/WebGL2 默认/WebGPU 实验开关/屏幕安全区/帧/生命周期/存储/FS/网络/输入/音频/能力如实/显式 dispose，65 项 fake runtime 等级 1）；`packages/packager` + `tools/cli/commands-build.ts`（`resolveBuildTarget`/`planPackage`/`buildPackage`，`bundle` 分包规划/微信 `game.json`/清单/预算/确定性/目标矩阵服务校验；`vento build` 参数/输出保护/JSON/退出码；`tests/packager-*.test.ts`+`cli-build.test.ts` 90 项；`specs/project.schema.json` 新增 `targets`/朝向并生成类型，删除 CLI shim）；`packages/wasm/path`（手写 C ABI 的 A* 单查询+批量、TS 回退、加载器/缓冲池、构建 `path.wasm` 23.94 KB+`.br` 8.67 KB、23 项测试、宿主机 benchmark WASM 1.07x–1.37x 低于 ≥2x 门槛未启用）；全量 `bun test` 2977 passed / 0 failed（153 文件），`bun run typecheck`、`check:schema-types`、`cargo test --workspace` 通过；证据等级 1/宿主机，非真机/平台性能。
 - [x] **P4 切片 — 真实双后端 RPG 视觉 Demo（等距村庄/角色动画/打字机对话/战斗/奖励）**（2026-12-16，ADR-0032/0034）：`examples/rpg-demo` + `tools/spikes/rpg-demo` 在真实 headless Chrome 159.0.8154.59 / Apple Metal 3 上 41/41 checks、6/6 阶段 `world/walk/dialogue-partial/dialogue-full/combat/reward` WebGL2 与 WebGPU 全部 `mismatchPixels:0`/`maxChannelDelta:0`（tolerance 0），hash 分别为 `d2a80097bebff63c`/`670a5478f3fceba0`/`197c4d9bc1a061cd`/`90a6c54d72e33bf2`/`eee014c873498ca8`/`288f216cd79fa506`；15/15 阶段对全画面差异（最小 727 像素/maxΔ 235）；动画 walk 12 tick 遍历 4 帧、Typewriter partial 21/70→full 57/57、5×7 字模逐像素 0 误差、瓦片 7 地标双后端命中、rpg 战斗 11 动作 6 轮胜利与奖励账本一致、可见 canvas/离屏截图 PNG 与读回 0 差异、清理 14 句柄无错；`tests/rpg-demo-spike.test.ts` 119 项；全量 `bun test` 2809 passed / 0 failed（145 文件），`bun run typecheck` 通过；回归 `web-gpu-demo` 26/26、`environment-demo` 36/36。证据等级 2 仅本机 headless，非真机/微信。
 - [x] **P4 切片 — RPG 业务框架 + Headless 全流程示例 + SpriteAnimation**（2026-12-16，ADR-0032）：`packages/rpg`（TileMap/等距/A* 寻路、角色/属性/背包/装备/技能、对话图/条件/效果/打字机、任务、独立回合制 `CombatEngine`、版本化严格存档、`RpgGame` 门面；`tests/rpg-*.test.ts` 168 项）；`examples/rpg-headless`（`--json` 两次 30517 bytes 一致、存档 815 bytes、读档一致并继续）；`packages/renderer-2d` `SpriteAnimation`（30 项 + Null SpriteBatch 集成，renderer-2d 共 70 项）；全量 `bun test` 2690 passed / 0 failed（144 文件），`bun run typecheck` 通过。
 - [x] **P4 切片 — 商业化运行时（AdState/engine 钩子/RewardGuard/ads Schema/Mock 与 WeChat 适配器/契约/Headless 集成）**（2026-12-16，ADR-0033）：`specs/ads.schema.json` + `generated/ads.ts` + agent-sdk `parseAdsConfig/validateAdsConfig` + `services/ads.json` 真实 Schema 校验；`packages/channel-contract` 共享 `runAdsContractSuite`；`packages/channel-mock` 四态脚本/Host confirm/preload/banner/history；`packages/channel-wechat` 注入式 SDK 边界（激励/插屏/横幅/能力/错误映射/监听器/dispose，fake SDK 等级 1）；Engine `AdState`/`gameplayState`/`inputShield`/`audioMute` + `InputState.suspend` + core `RewardGuard`（55 项新增测试）；`examples/commercial-headless` + `tests/p4-commercial-acceptance.test.ts` 22 项（20/20 自检、四态、主循环挂起/恢复、频控、幂等 token、server-verification 拒绝路径、金币 10→210）；`docs/platform/wechat-minigame.md` §9.1 按本地镜像纠正插屏参数/2001/1004 等事实；全量 `bun test` 2690 passed / 0 failed（144 文件）。
@@ -261,7 +262,7 @@
 - [x] 需求文档 v0.1.0 审视（[review/2026-12-14-solution-review.md](review/2026-12-14-solution-review.md)）
 - [x] 第二轮方案审视（[review/2026-12-15-solution-review-2.md](review/2026-12-15-solution-review-2.md)）
 - [x] 架构文档体系（`docs/architecture/` 00–09）
-- [x] ADR 0001–0034（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成；0022 2D 正交相机与 Sprite Batch；0023 输入抽象与 InputState；0024 WebGPU 上下文边界与 L0 能力/限制探测；0025 异步像素回读与截图；0026 跨后端 2D 坐标/纹理行序约定与 WebGPU 真实设备语义修正；0027 P2 资源管理核心包 `@ventogame/assets`；0028 asset-compiler 与 remote-assets（含平台服务范围决议）；0029 WebGPU `writeTexture` 帧内 COW；0030 P3 动态环境系统；0031 生产化 GraphicsDevice AssetUploader 适配器；0032 P4 RPG 业务框架与 2D 帧动画；0033 P4 商业化运行时；0034 P4 文字与瓦片地图渲染）
+- [x] ADR 0001–0035（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成；0022 2D 正交相机与 Sprite Batch；0023 输入抽象与 InputState；0024 WebGPU 上下文边界与 L0 能力/限制探测；0025 异步像素回读与截图；0026 跨后端 2D 坐标/纹理行序约定与 WebGPU 真实设备语义修正；0027 P2 资源管理核心包 `@ventogame/assets`；0028 asset-compiler 与 remote-assets（含平台服务范围决议）；0029 WebGPU `writeTexture` 帧内 COW；0030 P3 动态环境系统；0031 生产化 GraphicsDevice AssetUploader 适配器；0032 P4 RPG 业务框架与 2D 帧动画；0033 P4 商业化运行时；0034 P4 文字与瓦片地图渲染；0035 P5 平台适配器/分包打包器/可选 WASM 寻路）
 - [x] 平台约束核验：微信小游戏（官方文档，含 WebGPU / 广告 / 更新 / 合规 / 官方引擎适配方案）、抖音小游戏（部分官方文档）、Web/Android（WebGPU 矩阵）、**Web 端广告能力（三类来源 + 逐渠道 API + 政策约束）**
 - [x] **微信小游戏官方文档全量本地镜像**（1849 页 / 5.76 MB，抓官方 Markdown 端点；工具 `tools/fetch-wechat-docs.ts`；位置 `docs/vendor/wechat-minigame/`）
 - [x] AGENTS.md
