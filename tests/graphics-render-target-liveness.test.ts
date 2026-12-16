@@ -88,6 +88,11 @@ function fakeDevice(targets: readonly RenderTarget[]): GraphicsDevice {
       }
       return target;
     },
+    readPixelsAsync: async () => {
+      throw new EngineError('CAPABILITY_UNAVAILABLE', 'FakeDevice 不支持 readPixelsAsync', {
+        hint: '该测试夹具仅用于 TransientTargetPool，不实现像素回读',
+      });
+    },
   } as unknown as GraphicsDevice;
 }
 

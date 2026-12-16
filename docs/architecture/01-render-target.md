@@ -250,7 +250,7 @@ Agent 的 `game.screenshot` 需要从渲染结果取图：
 screenshot(options?: { target?: RenderTargetId; format?: 'png' | 'jpeg' }): Promise<Uint8Array>;
 ```
 
-**G2d 实现（2026-12-16，[ADR-0020](../adr/0020-l0-pixel-readback-and-screenshot.md)）**：`GraphicsDevice.readPixels(target, { x?, y?, width?, height? })` 返回左上原点、RGBA8、行优先自上而下的 `{ width, height, data }`（L0 仅 `RGBA8`；其他格式 / Null / Headless `CAPABILITY_UNAVAILABLE`；打开帧期间 `INVALID_STATE`）；`captureScreenshot(device, { target?, format? })` 默认屏幕目标与 PNG（`encodePngRgba8` 零依赖）；`jpeg` 在 L0 返回 `CAPABILITY_UNAVAILABLE`。WebGL2 屏幕 `toDataURL` 与小游戏 Canvas 路径仍待上层平台切片。
+**G2d 实现（2026-12-16，[ADR-0020](../adr/0020-l0-pixel-readback-and-screenshot.md)）**：`GraphicsDevice.readPixels(target, { x?, y?, width?, height? })` 返回左上原点、RGBA8、行优先自上而下的 `{ width, height, data }`（L0 仅 `RGBA8`；其他格式 / Null / Headless `CAPABILITY_UNAVAILABLE`；打开帧期间 `INVALID_STATE`）；`captureScreenshot(device, { target?, format? })` 默认屏幕目标与 PNG（`encodePngRgba8` 零依赖）；`jpeg` 在 L0 返回 `CAPABILITY_UNAVAILABLE`。**异步回读（ADR-0025，2026-12-16）**：`GraphicsDevice.readPixelsAsync(target, options?)` 与 `captureScreenshotAsync(device, options?)` 提供同一契约的 Promise 版本（错误一律 rejection；WebGL2 委托同步实现、Null reject `CAPABILITY_UNAVAILABLE`；WebGPU 在 G4b-2b 接入 `copyTextureToBuffer` + `mapAsync`，G4b-2a 暂为诚实占位；同步 `captureScreenshot` 保留）。WebGL2 屏幕 `toDataURL` 与小游戏 Canvas 路径仍待上层平台切片。
 
 ## 9. 禁止事项
 

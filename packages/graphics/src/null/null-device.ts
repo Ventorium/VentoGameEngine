@@ -590,6 +590,24 @@ export class NullGraphicsDevice implements GraphicsDevice {
     });
   }
 
+  /**
+   * 异步像素回读（ADR-0025 §1）：Null 后端同样没有像素可读，
+   * 一律 reject `CAPABILITY_UNAVAILABLE`（不验证区域、不返回空图）。
+   */
+  async readPixelsAsync(
+    _target: RenderTargetId,
+    _options?: ReadPixelsOptions,
+  ): Promise<ReadPixelsResult> {
+    throw new EngineError(
+      'CAPABILITY_UNAVAILABLE',
+      'Null 图形后端（Headless）不支持像素回读 readPixelsAsync',
+      {
+        details: { backend: this.backend, operation: 'readPixelsAsync' },
+        hint: '使用真实渲染设备（WebGL2 / WebGPU）执行 readPixelsAsync，或在 Headless 中对逻辑状态断言',
+      },
+    );
+  }
+
   // ── RenderTarget ─────────────────────────────────────
 
   createRenderTarget(desc: RenderTargetDescriptor): RenderTarget {

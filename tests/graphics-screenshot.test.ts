@@ -366,6 +366,13 @@ describe('captureScreenshot — 调用参数与格式错误', () => {
         calls.readPixels.push({ target, options });
         return result;
       },
+      readPixelsAsync: async (
+        target: RenderTargetId,
+        options?: { readonly x?: number },
+      ): Promise<ReadPixelsResult> => {
+        calls.readPixels.push({ target, options });
+        return result;
+      },
     } as unknown as GraphicsDevice;
     return { device, calls, screenId };
   }

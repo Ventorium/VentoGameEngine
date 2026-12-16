@@ -110,7 +110,7 @@ export type {
   NagaShaderMetaTexture,
   NagaShaderMetaUniformBlock,
 } from './shader-meta';
-export { captureScreenshot } from './screenshot';
+export { captureScreenshot, captureScreenshotAsync } from './screenshot';
 export type { ScreenshotOptions } from './screenshot';
 export { asByteView, byteLengthOfView, resolveTextureWriteLayout } from './texture-write';
 export type { ResolvedTextureWriteLayout, TextureWriteTarget } from './texture-write';

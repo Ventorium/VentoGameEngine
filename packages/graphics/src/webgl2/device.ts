@@ -1186,7 +1186,7 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     this.pendingEncoder = null;
   }
 
-  // ── 像素回读（ADR-0020） ─────────────────────────────
+  // ── 像素回读（ADR-0020 / ADR-0025） ──────────────────
 
   readPixels(targetId: RenderTargetId, options: ReadPixelsOptions = {}): ReadPixelsResult {
     this.assertContextAlive();
@@ -1227,6 +1227,18 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       data.set(tmp.subarray(sourceOffset, sourceOffset + rowBytes), row * rowBytes);
     }
     return { width: region.width, height: region.height, data };
+  }
+
+  /**
+   * 异步像素回读（ADR-0025 §1）：WebGL2 委托同步 `readPixels` 实现，结果字节、
+   * 行序与全部校验规则与同步路径一致；`async` 保证任何同步错误（参数 / 目标 /
+   * 格式 / 帧状态 / context lost）都以 rejected Promise 返回。调用不改变帧状态机。
+   */
+  async readPixelsAsync(
+    targetId: RenderTargetId,
+    options: ReadPixelsOptions = {},
+  ): Promise<ReadPixelsResult> {
+    return this.readPixels(targetId, options);
   }
 
   // ── 内部：context / 分配 ─────────────────────────────

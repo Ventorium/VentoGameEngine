@@ -466,7 +466,59 @@ export interface WebGPUQueueLike {
 /** 索引缓冲格式（WebGPU `GPUIndexFormat` 同名取值）。 */
 export type WebGPUIndexFormat = 'uint16' | 'uint32';
 
-/** RenderPass 编码器边界（G4a 最小调用面；G4b 按 L0 绘制契约扩展）。 */
+/** RenderPass 清除 / 加载操作（`GPULoadOp`）。 */
+export type WebGPULoadOp = 'clear' | 'load';
+/** RenderPass 存储操作（`GPUStoreOp`）。 */
+export type WebGPUStoreOp = 'store' | 'discard';
+
+/** 清除颜色（WebGPU `GPUColor` 的字典形态；DOM-free 使用 `{ r, g, b, a }`）。 */
+export interface WebGPUColor {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  readonly a: number;
+}
+
+/** RenderPass 颜色附件（`GPURenderPassColorAttachment` 的最小 DOM-free 子集）。 */
+export interface WebGPURenderPassColorAttachment {
+  readonly view: WebGPUTextureView;
+  /** 仅在 `loadOp: 'clear'` 时生效。 */
+  readonly clearValue?: WebGPUColor;
+  readonly loadOp: WebGPULoadOp;
+  readonly storeOp: WebGPUStoreOp;
+}
+
+/** RenderPass 深度 / 模板附件（`GPURenderPassDepthStencilAttachment` 的最小子集）。 */
+export interface WebGPURenderPassDepthStencilAttachment {
+  readonly view: WebGPUTextureView;
+  readonly depthClearValue?: number;
+  readonly depthLoadOp?: WebGPULoadOp;
+  readonly depthStoreOp?: WebGPUStoreOp;
+  readonly depthReadOnly?: boolean;
+  readonly stencilClearValue?: number;
+  readonly stencilLoadOp?: WebGPULoadOp;
+  readonly stencilStoreOp?: WebGPUStoreOp;
+  readonly stencilReadOnly?: boolean;
+}
+
+/** RenderPass 描述符（`GPURenderPassDescriptor` 的最小子集）。 */
+export interface WebGPURenderPassDescriptor {
+  readonly label?: string;
+  readonly colorAttachments: readonly WebGPURenderPassColorAttachment[];
+  readonly depthStencilAttachment?: WebGPURenderPassDepthStencilAttachment;
+}
+
+/**
+ * `beginRenderPass` 入参。
+ *
+ * 生产路径始终传入完整的 `WebGPURenderPassDescriptor`；允许任意只读对象是为了保持
+ * G4a 探针测试里 `beginRenderPass({})` 这类最小调用形态的兼容性。
+ */
+export type WebGPURenderPassDescriptorInput =
+  | WebGPURenderPassDescriptor
+  | Readonly<Record<string, unknown>>;
+
+/** RenderPass 编码器边界（L0 绘制契约的最小调用面）。 */
 export interface WebGPURenderPassEncoderLike {
   setPipeline(pipeline: WebGPURenderPipeline): void;
   setBindGroup(index: number, bindGroup: WebGPUBindGroup, dynamicOffsets?: readonly number[]): void;
@@ -510,9 +562,9 @@ export interface WebGPUComputePassEncoderLike {
   end(): void;
 }
 
-/** CommandEncoder 边界（G4a 最小调用面；拷贝/查询等命令在 G4b 扩展）。 */
+/** CommandEncoder 边界（G4b-2 扩展 RenderPass 描述符；拷贝 / 查询等命令后续扩展）。 */
 export interface WebGPUCommandEncoderLike {
-  beginRenderPass(descriptor: unknown): WebGPURenderPassEncoder;
+  beginRenderPass(descriptor: WebGPURenderPassDescriptorInput): WebGPURenderPassEncoder;
   beginComputePass?(descriptor?: unknown): WebGPUComputePassEncoder;
   finish(descriptor?: unknown): WebGPUCommandBuffer;
 }

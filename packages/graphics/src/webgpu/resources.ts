@@ -92,7 +92,7 @@ import type {
   TextureUsage,
   TextureWriteOptions,
 } from '../api/resources';
-import type { PixelFormat, SampleCount } from '../api/render-target';
+import type { DepthFormat, PixelFormat, SampleCount } from '../api/render-target';
 import { resolveRenderTargetDescriptor } from '../api/render-target';
 import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
 import {
@@ -135,6 +135,7 @@ import {
 } from './formats';
 import type {
   WebGPUBindGroup,
+  WebGPUBindGroupDescriptor,
   WebGPUBindGroupEntry,
   WebGPUBindGroupLayout,
   WebGPUBindGroupLayoutDescriptor,
@@ -192,14 +193,15 @@ interface BufferResource {
 
 interface TextureResource {
   readonly kind: 'texture';
-  readonly native: WebGPUTexture;
-  readonly width: number;
-  readonly height: number;
+  /** 目标颜色纹理在 resize 时会被替换为新的原生纹理对象（句柄不变，ADR-0018）。 */
+  native: WebGPUTexture;
+  width: number;
+  height: number;
   readonly format: PixelFormat;
   readonly usage: readonly TextureUsage[];
   readonly mipmaps: boolean;
   readonly sampleCount: SampleCount;
-  /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。destroy 时清空。 */
+  /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。destroy / resize 时替换。 */
   view: WebGPUTextureView | null;
 }
 
@@ -256,9 +258,15 @@ type BindGroupEntryRecord =
 
 interface BindGroupResource {
   readonly kind: 'bind-group';
-  readonly native: WebGPUBindGroup;
+  /** 目标 resize 后按当前纹理视图重建时替换（原生 BindGroup 无 destroy）。 */
+  native: WebGPUBindGroup;
+  /** 创建时使用的原生 layout（layout 句柄销毁后仍可供重建使用）。 */
+  readonly nativeLayout: WebGPUBindGroupLayout;
   readonly layout: BindGroupLayoutHandle;
   readonly entries: ReadonlyMap<number, BindGroupEntryRecord>;
+  /** 上次构建 native bind group 时各条目的原生引用（用于检测目标 resize 后的视图变化）。 */
+  builtSignature: readonly unknown[];
+  readonly label?: string;
 }
 
 type ResourceRecord =
@@ -395,6 +403,57 @@ function assertShaderTextureKindSupported(
         hint: '检查 ShaderDesc.bindings 是否来自构建期 naga meta',
       });
   }
+}
+
+/** 管线元数据（PassEncoder 绘制路径受控读取；不暴露给上层引擎 API）。 */
+export interface WebGPUPipelineInfo {
+  readonly native: WebGPURenderPipeline;
+  readonly bindGroupLayouts: readonly BindGroupLayoutHandle[];
+  readonly vertexBuffers: readonly PipelineVertexBufferLayout[];
+  readonly options: ResolvedPipelineOptions;
+}
+
+/** BindGroup 元数据（PassEncoder 布局校验 / 立即绑定使用）。 */
+export interface WebGPUBindGroupInfo {
+  readonly native: WebGPUBindGroup;
+  readonly layout: BindGroupLayoutHandle;
+}
+
+/** Buffer 元数据（draw 容量校验 / 原生绑定使用）。 */
+export interface WebGPUBufferInfo {
+  readonly native: WebGPUBuffer;
+  readonly size: number;
+  readonly usage: readonly BufferUsage[];
+}
+
+/** Texture 元数据（RenderTarget / 绘制路径校验使用）。 */
+export interface WebGPUTextureInfo {
+  readonly native: WebGPUTexture;
+  readonly width: number;
+  readonly height: number;
+  readonly format: PixelFormat;
+  readonly usage: readonly TextureUsage[];
+  readonly mipmaps: boolean;
+  readonly sampleCount: SampleCount;
+}
+
+/** RenderTarget 颜色附件纹理描述（G4b-2a）。 */
+export interface WebGPUTargetColorTextureDescriptor {
+  readonly label?: string;
+  readonly width: number;
+  readonly height: number;
+  readonly format: PixelFormat;
+  readonly mipmaps: boolean;
+  readonly sampleCount: SampleCount;
+}
+
+/** RenderTarget 深度附件纹理描述（G4b-2a）。 */
+export interface WebGPUTargetDepthTextureDescriptor {
+  readonly label?: string;
+  readonly width: number;
+  readonly height: number;
+  readonly format: DepthFormat;
+  readonly sampleCount: SampleCount;
 }
 
 /**
@@ -934,6 +993,7 @@ export class WebGPUResources {
 
     const records = new Map<number, BindGroupEntryRecord>();
     const webgpuEntries: WebGPUBindGroupEntry[] = [];
+    const builtSignature: unknown[] = [];
     for (const entry of byBinding.values()) {
       const layoutEntry = layout.entries.get(entry.binding);
       assertArgument(
@@ -944,9 +1004,10 @@ export class WebGPUResources {
       const resolved = this.resolveBindGroupEntry(layoutEntry, entry);
       records.set(entry.binding, resolved.record);
       webgpuEntries.push({ binding: entry.binding, resource: resolved.resource });
+      builtSignature.push(resolved.signature);
     }
 
-    const descriptor = {
+    const descriptor: WebGPUBindGroupDescriptor = {
       ...(desc.label === undefined ? {} : { label: desc.label }),
       layout: layout.native,
       entries: webgpuEntries,
@@ -957,8 +1018,11 @@ export class WebGPUResources {
     return this.allocate({
       kind: 'bind-group',
       native,
+      nativeLayout: layout.native,
       layout: desc.layout,
       entries: records,
+      builtSignature,
+      ...(desc.label === undefined ? {} : { label: desc.label }),
     }) as BindGroupHandle;
   }
 
@@ -1085,6 +1149,211 @@ export class WebGPUResources {
     }
   }
 
+  // ── 受控访问器 / RenderTarget 附件支持（G4b-2a，webgpu/** 内部使用） ──
+
+  /** 读取管线元数据（PassEncoder 使用；句柄失效 `NOT_FOUND` / 类型不符 `INVALID_ARGUMENT`）。 */
+  getPipelineInfo(handle: PipelineHandle): WebGPUPipelineInfo {
+    const pipeline = this.getResource(handle, 'pipeline');
+    return {
+      native: pipeline.native,
+      bindGroupLayouts: pipeline.bindGroupLayouts,
+      vertexBuffers: pipeline.vertexBuffers,
+      options: pipeline.options,
+    };
+  }
+
+  /** 读取 BindGroup 的 layout 与当前缓存的 native 句柄（不做条目存活解析）。 */
+  getBindGroupInfo(handle: BindGroupHandle): WebGPUBindGroupInfo {
+    const group = this.getResource(handle, 'bind-group');
+    return { native: group.native, layout: group.layout };
+  }
+
+  /** 读取 Buffer 元数据（draw 容量校验与原生绑定使用）。 */
+  getBufferInfo(handle: BufferHandle): WebGPUBufferInfo {
+    const buffer = this.getResource(handle, 'buffer');
+    return { native: buffer.native, size: buffer.size, usage: buffer.usage };
+  }
+
+  /** 读取 Texture 元数据（包含目标颜色纹理的当前尺寸 / 视图）。 */
+  getTextureInfo(handle: TextureHandle): WebGPUTextureInfo {
+    const texture = this.getResource(handle, 'texture');
+    return {
+      native: texture.native,
+      width: texture.width,
+      height: texture.height,
+      format: texture.format,
+      usage: texture.usage,
+      mipmaps: texture.mipmaps,
+      sampleCount: texture.sampleCount,
+    };
+  }
+
+  /**
+   * draw 时解析 BindGroup（ADR-0019 §7）：校验所有条目引用的资源仍存活，并在目标
+   * resize 替换纹理视图后按相同 layout / 规范化条目重建 native BindGroup。
+   */
+  resolveBindGroupForDraw(handle: BindGroupHandle): WebGPUBindGroup {
+    const group = this.getResource(handle, 'bind-group');
+    const entries: WebGPUBindGroupEntry[] = [];
+    const signature: unknown[] = [];
+    for (const [binding, record] of group.entries) {
+      switch (record.kind) {
+        case 'buffer': {
+          const buffer = this.getResource(record.handle, 'buffer');
+          entries.push({
+            binding,
+            resource: {
+              buffer: buffer.native,
+              offset: record.offsetBytes,
+              size: record.sizeBytes,
+            },
+          });
+          signature.push(buffer.native);
+          break;
+        }
+        case 'texture': {
+          const view = this.getTextureView(record.handle);
+          entries.push({ binding, resource: { textureView: view } });
+          signature.push(view);
+          break;
+        }
+        case 'sampler': {
+          const sampler = this.getResource(record.handle, 'sampler');
+          entries.push({ binding, resource: { sampler: sampler.native } });
+          signature.push(sampler.native);
+          break;
+        }
+      }
+    }
+    let needsRebuild = signature.length !== group.builtSignature.length;
+    if (!needsRebuild) {
+      for (let index = 0; index < signature.length; index += 1) {
+        if (!Object.is(signature[index], group.builtSignature[index])) {
+          needsRebuild = true;
+          break;
+        }
+      }
+    }
+    if (needsRebuild) {
+      const descriptor: WebGPUBindGroupDescriptor = {
+        ...(group.label === undefined ? {} : { label: group.label }),
+        layout: group.nativeLayout,
+        entries,
+      };
+      const native = this.invokeDevice('createBindGroup', () =>
+        this.device.createBindGroup(descriptor),
+      );
+      group.native = native;
+      group.builtSignature = signature;
+    }
+    return group.native;
+  }
+
+  /** 创建 RenderTarget 颜色附件的原生纹理（不登记资源记录；失败包装为 INTERNAL）。 */
+  createTargetColorTextureNative(descriptor: WebGPUTargetColorTextureDescriptor): WebGPUTexture {
+    const nativeDescriptor: WebGPUTextureDescriptor = {
+      ...(descriptor.label === undefined
+        ? {}
+        : { label: `${descriptor.label}:color` }),
+      size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: 1 },
+      format: pixelFormatToWebGPUFormat(descriptor.format),
+      // RENDER_ATTACHMENT 用于渲染写入；TEXTURE_BINDING 用于 ADR-0018 采样；
+      // COPY_SRC 为后续回读（G4b-2b）预留；COPY_DST 用于 writeTexture 上传。
+      usage:
+        WebGPUTextureUsage.RENDER_ATTACHMENT |
+        WebGPUTextureUsage.TEXTURE_BINDING |
+        WebGPUTextureUsage.COPY_SRC |
+        WebGPUTextureUsage.COPY_DST,
+      mipLevelCount: webgpuMipLevelCount(
+        descriptor.width,
+        descriptor.height,
+        descriptor.mipmaps,
+      ),
+      sampleCount: descriptor.sampleCount,
+      dimension: '2d',
+    };
+    return this.invokeDevice('createTexture', () => this.device.createTexture(nativeDescriptor));
+  }
+
+  /** 创建 RenderTarget 深度 / 模板附件的原生纹理（仅附件用途；不登记资源记录）。 */
+  createTargetDepthTextureNative(descriptor: WebGPUTargetDepthTextureDescriptor): WebGPUTexture {
+    const nativeDescriptor: WebGPUTextureDescriptor = {
+      ...(descriptor.label === undefined
+        ? {}
+        : { label: `${descriptor.label}:depth` }),
+      size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: 1 },
+      format: depthFormatToWebGPUFormat(descriptor.format),
+      usage: WebGPUTextureUsage.RENDER_ATTACHMENT,
+      mipLevelCount: 1,
+      sampleCount: descriptor.sampleCount,
+      dimension: '2d',
+    };
+    return this.invokeDevice('createTexture', () => this.device.createTexture(nativeDescriptor));
+  }
+
+  /** 为目标原生纹理创建默认 view（失败包装为 INTERNAL 并带 createView hint）。 */
+  createTargetTextureView(native: WebGPUTexture): WebGPUTextureView {
+    const createView = native.createView;
+    if (typeof createView !== 'function') {
+      throw new EngineError(
+        'INTERNAL',
+        'WebGPU RenderTarget 纹理缺少 createView()，无法创建附件视图',
+        {
+          hint: '适配器必须把真实纹理对象的 createView() 桥接到 WebGPU 句柄的 createView 方法上',
+        },
+      );
+    }
+    return this.invokeDevice('Texture.createView', () => createView.call(native));
+  }
+
+  /** 登记新的 RenderTarget 自有颜色纹理（返回稳定句柄；destroy 目标时释放）。 */
+  registerTargetColorTexture(
+    descriptor: WebGPUTargetColorTextureDescriptor,
+    native: WebGPUTexture,
+    view: WebGPUTextureView,
+  ): TextureHandle {
+    return this.allocate({
+      kind: 'texture',
+      native,
+      width: descriptor.width,
+      height: descriptor.height,
+      format: descriptor.format,
+      usage: ['render-target', 'sampled'],
+      mipmaps: descriptor.mipmaps,
+      sampleCount: descriptor.sampleCount,
+      view,
+    }) as TextureHandle;
+  }
+
+  /**
+   * 替换目标颜色纹理的原生存储（resize）：句柄 id 不变，视图缓存切换为新 view；
+   * 返回旧原生纹理由设备销毁（ADR-0018）。
+   */
+  replaceTargetColorTexture(
+    handle: TextureHandle,
+    descriptor: WebGPUTargetColorTextureDescriptor,
+    native: WebGPUTexture,
+    view: WebGPUTextureView,
+  ): WebGPUTexture {
+    const texture = this.getResource(handle, 'texture');
+    const previous = texture.native;
+    texture.native = native;
+    texture.width = descriptor.width;
+    texture.height = descriptor.height;
+    texture.view = view;
+    return previous;
+  }
+
+  /** 销毁原生纹理（目标深度附件 / resize 旧纹理 / 目标释放使用；无 destroy 时 no-op）。 */
+  destroyNativeTexture(native: WebGPUTexture): void {
+    const destroyNative = native.destroy;
+    if (typeof destroyNative === 'function') {
+      this.invokeDeviceVoid('Texture.destroy', () => {
+        destroyNative.call(native);
+      });
+    }
+  }
+
   // ── 内部：分配 / 设备调用 ────────────────────────────
 
   private allocate(record: ResourceRecord): number {
@@ -1184,7 +1453,11 @@ export class WebGPUResources {
   private resolveBindGroupEntry(
     layoutEntry: BindGroupLayoutEntry,
     entry: BindGroupEntry,
-  ): { readonly record: BindGroupEntryRecord; readonly resource: WebGPUBindingResource } {
+  ): {
+    readonly record: BindGroupEntryRecord;
+    readonly resource: WebGPUBindingResource;
+    readonly signature: unknown;
+  } {
     const raw = entry as unknown as {
       readonly buffer?: unknown;
       readonly texture?: unknown;
@@ -1245,6 +1518,7 @@ export class WebGPUResources {
             offset: range.offsetBytes,
             size: range.sizeBytes,
           },
+          signature: buffer.native,
         };
       }
       case 'storage-buffer': {
@@ -1294,6 +1568,7 @@ export class WebGPUResources {
             offset: range.offsetBytes,
             size: range.sizeBytes,
           },
+          signature: buffer.native,
         };
       }
       case 'texture': {
@@ -1313,6 +1588,7 @@ export class WebGPUResources {
         return {
           record: { kind: 'texture', entryKind: 'texture', handle: textureHandle },
           resource: { textureView: view },
+          signature: view,
         };
       }
       case 'storage-texture': {
@@ -1332,6 +1608,7 @@ export class WebGPUResources {
         return {
           record: { kind: 'texture', entryKind: 'storage-texture', handle: textureHandle },
           resource: { textureView: view },
+          signature: view,
         };
       }
       case 'sampler': {
@@ -1345,6 +1622,7 @@ export class WebGPUResources {
         return {
           record: { kind: 'sampler', entryKind: 'sampler', handle: samplerHandle },
           resource: { sampler: sampler.native },
+          signature: sampler.native,
         };
       }
       default:

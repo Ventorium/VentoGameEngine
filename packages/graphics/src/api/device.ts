@@ -168,9 +168,9 @@ export interface GraphicsDevice {
    */
   abortFrame(encoder: FrameEncoder): void;
 
-  // ── 像素回读（ADR-0020：L0 像素回读契约） ──────────────────
+  // ── 像素回读（ADR-0020：L0 像素回读契约；ADR-0025：异步回读契约） ──
   /**
-   * 从 RenderTarget 回读 RGBA8 像素。
+   * 从 RenderTarget 回读 RGBA8 像素（同步路径）。
    *
    * - 坐标 `x / y` 为当前目标像素坐标，左上原点（与 viewport / scissor 一致）；
    *   返回数据第一行是区域内最上一行；`width / height` 缺省为剩余范围；
@@ -182,6 +182,28 @@ export interface GraphicsDevice {
    * - Null 后端一律抛 `CAPABILITY_UNAVAILABLE`（不验证区域、不返回空图）。
    */
   readPixels(target: RenderTargetId, options?: ReadPixelsOptions): ReadPixelsResult;
+  /**
+   * 从 RenderTarget 回读 RGBA8 像素（异步路径，ADR-0025）。
+   *
+   * - 输入/输出契约与同步 `readPixels` 完全相同：坐标左上原点、RGBA8、返回行序
+   *   自上而下，区域校验、目标归属与存活（`NOT_FOUND`）、格式限制
+   *   （`CAPABILITY_UNAVAILABLE`，details 含 `format`）、帧打开期间 `INVALID_STATE`、
+   *   context/device 丢失 `INVALID_STATE` 语义一致；已提交待 present 的帧允许读回。
+   * - **错误一律通过 rejected Promise 返回**：同步参数错误在异步方法中同样变成
+   *   rejection，`EngineError` 的 `code` / `hint` / `details` 与同步路径一致，
+   *   不会出现“有时同步抛、有时 reject”的混合行为。
+   * - WebGL2 后端委托同步 `readPixels` 实现（异步版本只改变返回形态，不改变像素/
+   *   行序/校验规则，也不改变帧状态机）；
+   * - Null 后端与尚未实现异步回读的后端一律 reject `CAPABILITY_UNAVAILABLE`
+   *   （不验证区域、不返回空图）；
+   * - WebGPU 后端走 `copyTextureToBuffer` + `mapAsync` 异步路径（G4b-2b）；
+   * - 与 `captureScreenshotAsync` 配套；调用不改变设备帧状态机（不 beginFrame /
+   *   submit / present），失败或成功前后设备状态一致。
+   */
+  readPixelsAsync(
+    target: RenderTargetId,
+    options?: ReadPixelsOptions,
+  ): Promise<ReadPixelsResult>;
 }
 
 export interface FrameEncoder {
