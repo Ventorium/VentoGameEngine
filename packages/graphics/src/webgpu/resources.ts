@@ -38,9 +38,22 @@
  *   影子副本（旧内容 + 新数据）并替换记录，使先前编码的 draw 保留旧 Buffer 内容、后续
  *   draw 使用新 Buffer；旧原生 Buffer 在帧结束（submit / abort）后释放。未打开帧、或尚未
  *   被 draw 引用的 Buffer 写入仍直接 `queue.writeBuffer`（行为 / 调用与既有测试一致）。
- *   写时复制需维护 CPU 影子副本（不改变 layout / 校验 / 对齐语义）；`writeTexture` 在
- *   打开帧内的同类时间线问题尚未做写时复制，属已知限制（纹理上传应尽量在 beginFrame
- *   之前完成；后续实现 staging / copyBufferToTexture 时补齐）；
+ *   写时复制需维护 CPU 影子副本（不改变 layout / 校验 / 对齐语义）；
+ * - **帧内 `writeTexture` 写时复制（ADR-0026，P1 收尾切片）**：与 `writeBuffer` 同属
+ *   队列时间线问题。资源层在打开帧内跟踪已被 draw / BindGroup 视图解析 / RenderPass
+ *   附件引用的 Texture；当同一纹理再次 `writeTexture` 时：分配同描述符新原生纹理，把
+ *   最新 CPU 影子（mip0 完整逻辑行序内容 + 行序归一化上传）全量重放，并按需在新原生上
+ *   重建 mip 链（含 mip 生成快照与显式 `mipLevel > 0` 写入的顺序重放），随后替换记录并
+ *   清空视图缓存（后续 draw 的 BindGroup 按新视图重建）；旧原生纹理进入 retired，在帧
+ *   结束（submit / abort）后销毁。未打开帧、或本帧尚未被引用的纹理写入仍直接
+ *   `queue.writeTexture`。失败（创建 / 重放上传 / mip 生成）时销毁新原生并保留旧原生与
+ *   影子（错误包装 `INTERNAL` 保留 cause / operation / stage），可重试。
+ *   **代价与限制**：已写过 mip0 的纹理长期保留一份 CPU 影子（懒分配，宽 × 高 × bpp）；
+ *   mipmaps:true 纹理在 mip 生成后又会部分写 mip0 时，额外保留一份生成时的 mip0 快照
+ *   （初始化后首次部分写触发 copy-on-write）；显式 mipLevel>0 写入保留其规范化上传
+ *   记录直到下一次完整 mip0 生成。RenderTarget 自有颜色纹理可能包含 GPU 渲染内容，
+ *   CPU 影子无法还原，因此在本帧被附件 / 采样引用后再次 `writeTexture` 会显式抛
+ *   `INVALID_STATE`（不静默错误）；帧内尚未使用的写入与帧外写入保持直接上传；
  * - **纹理行序 / V 方向归一化（ADR-0026）**：引擎 `writeTexture` 契约沿用 WebGL2
  *   语义——数据第 0 行对应纹理坐标 v=0（v 向上，数据第 H-1 行为 v 最高处）；WebGPU
  *   物理纹理第 0 行在顶部（v=0 顶部），若原样上传，WGSL 采样 v 的方向会与 WebGL2 相反。
@@ -132,7 +145,8 @@ import type {
   TextureWriteOptions,
 } from '../api/resources';
 import type { DepthFormat, PixelFormat, SampleCount } from '../api/render-target';
-import { resolveRenderTargetDescriptor } from '../api/render-target';
+import { formatBytesPerPixel, resolveRenderTargetDescriptor } from '../api/render-target';
+import type { ResolvedTextureWriteLayout } from '../api/texture-write';
 import { asByteView, byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
 import {
   BUFFER_USAGES,
@@ -247,9 +261,27 @@ interface BufferResource {
   shadow: Uint8Array | null;
 }
 
+/** 帧内 COW 时按调用顺序重放的 mipLevel > 0 上传（规范化后的 payload / 目标）。 */
+interface PendingMipTextureWrite {
+  readonly mipLevel: number;
+  readonly destinationOrigin: readonly [number, number, number];
+  readonly payload: Uint8Array;
+  readonly dataLayout: WebGPUImageDataLayout;
+  readonly size: WebGPUExtent3D;
+}
+
+/** 规范化后的纹理上传（行序已按 ADR-0026 翻转并镜像 origin.y）。 */
+interface NormalizedTextureUpload {
+  readonly mipLevel: number;
+  readonly destinationOrigin: readonly [number, number, number];
+  readonly payload: Uint8Array;
+  readonly dataLayout: WebGPUImageDataLayout;
+  readonly size: WebGPUExtent3D;
+}
+
 interface TextureResource {
   readonly kind: 'texture';
-  /** 目标颜色纹理在 resize 时会被替换为新的原生纹理对象（句柄不变，ADR-0018）。 */
+  /** 帧内写时复制（ADR-0026）可替换为新原生纹理；句柄保持不变。 */
   native: WebGPUTexture;
   width: number;
   height: number;
@@ -259,8 +291,25 @@ interface TextureResource {
   readonly mipmaps: boolean;
   readonly sampleCount: SampleCount;
   readonly label?: string;
-  /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。destroy / resize 时替换。 */
+  /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。COW / destroy / resize 时替换。 */
   view: WebGPUTextureView | null;
+  /** 创建当前原生纹理的完整描述符（帧内 COW 以相同尺寸 / 格式 / usage / mip 层数重建）。 */
+  nativeDescriptor: WebGPUTextureDescriptor | null;
+  /** RenderTarget 自有颜色纹理（ADR-0018）：可能含 GPU 渲染内容，帧内 COW 显式拒绝。 */
+  readonly renderTargetOwned: boolean;
+  /**
+   * mip0 完整逻辑内容（行序：第 0 行 = v=0）CPU 影子，懒分配；只在写过 mip0 后非 null。
+   * 帧内 COW 以新原生纹理 + 全量重放影子还原最新内容。
+   */
+  shadow: Uint8Array | null;
+  /**
+   * 最近一次成功生成 mip 链时的 mip0 影子快照（可能与被后续部分写更新的 shadow 不同）。
+   * COW 重放时先上传快照并生成 mip，再覆盖当前 mip0，精确复现 WebGL2 中 generateMipmap
+   * 之后的部分写入不会自动刷新 mip 链的语义。
+   */
+  mipGenerationBase: Uint8Array | null;
+  /** 最近一次 mip 生成之后显式写入 mipLevel > 0 的上传记录（按顺序重放；生成时清空）。 */
+  mipWriteReplay: readonly PendingMipTextureWrite[];
 }
 
 /** 内部 mipmap blit 共享资源与按格式缓存的渲染管线（不占引擎资源句柄 / resourceCount）。 */
@@ -536,6 +585,126 @@ function bytesOfBufferSource(data: ArrayBuffer | ArrayBufferView): Uint8Array {
   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
 }
 
+/**
+ * 把一次 `writeTexture` 的调用方数据按 ADR-0026 归一化为 WebGPU 物理上传：
+ * 按写入区域翻转行序、镜像 origin.y，保留 bytesPerRow 行间距（padding 置 0）。
+ */
+function normalizeTextureUpload(
+  sourceBytes: Uint8Array,
+  layout: ResolvedTextureWriteLayout,
+): NormalizedTextureUpload {
+  const rowBytes = layout.width * layout.bytesPerPixel;
+  const payloadBytes = new Uint8Array(layout.bytesPerRow * layout.height);
+  for (let row = 0; row < layout.height; row += 1) {
+    const targetRow = layout.height - 1 - row;
+    const sourceStart = row * layout.bytesPerRow;
+    payloadBytes.set(
+      sourceBytes.subarray(sourceStart, sourceStart + rowBytes),
+      targetRow * layout.bytesPerRow,
+    );
+  }
+  return {
+    mipLevel: layout.mipLevel,
+    destinationOrigin: [
+      layout.originX,
+      layout.mipHeight - (layout.originY + layout.height),
+      0,
+    ],
+    payload: payloadBytes,
+    dataLayout: {
+      offset: 0,
+      bytesPerRow: layout.bytesPerRow,
+      rowsPerImage: layout.height,
+    },
+    size: {
+      width: layout.width,
+      height: layout.height,
+      depthOrArrayLayers: 1,
+    },
+  };
+}
+
+/** 把完整 mip0 逻辑影子（row0 = v=0）转换为 WebGPU 物理上传（整层翻转行序）。 */
+function buildFullShadowUpload(
+  width: number,
+  height: number,
+  format: PixelFormat,
+  logicalShadow: Uint8Array,
+): NormalizedTextureUpload {
+  const bytesPerRow = width * formatBytesPerPixel(format);
+  const payloadBytes = new Uint8Array(bytesPerRow * height);
+  for (let row = 0; row < height; row += 1) {
+    const targetRow = height - 1 - row;
+    const sourceStart = row * bytesPerRow;
+    payloadBytes.set(
+      logicalShadow.subarray(sourceStart, sourceStart + bytesPerRow),
+      targetRow * bytesPerRow,
+    );
+  }
+  return {
+    mipLevel: 0,
+    destinationOrigin: [0, 0, 0],
+    payload: payloadBytes,
+    dataLayout: {
+      offset: 0,
+      bytesPerRow,
+      rowsPerImage: height,
+    },
+    size: {
+      width,
+      height,
+      depthOrArrayLayers: 1,
+    },
+  };
+}
+
+/** 把一次 mip0 写入合并进完整逻辑影子（源行 padding 不写入影子）。 */
+function applyBaseShadowWrite(
+  shadow: Uint8Array,
+  textureWidth: number,
+  layout: ResolvedTextureWriteLayout,
+  sourceBytes: Uint8Array,
+): void {
+  const rowBytes = layout.width * layout.bytesPerPixel;
+  for (let row = 0; row < layout.height; row += 1) {
+    const sourceStart = row * layout.bytesPerRow;
+    const destinationStart =
+      ((layout.originY + row) * textureWidth + layout.originX) * layout.bytesPerPixel;
+    shadow.set(sourceBytes.subarray(sourceStart, sourceStart + rowBytes), destinationStart);
+  }
+}
+
+function pendingMipWriteOf(upload: NormalizedTextureUpload): PendingMipTextureWrite {
+  return {
+    mipLevel: upload.mipLevel,
+    destinationOrigin: upload.destinationOrigin,
+    payload: upload.payload,
+    dataLayout: upload.dataLayout,
+    size: upload.size,
+  };
+}
+
+/** RenderTarget 颜色附件原生纹理描述符（create / resize / COW 重建共用单份定义）。 */
+function buildTargetColorTextureNativeDescriptor(
+  descriptor: WebGPUTargetColorTextureDescriptor,
+): WebGPUTextureDescriptor {
+  return {
+    ...(descriptor.label === undefined ? {} : { label: `${descriptor.label}:color` }),
+    size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: 1 },
+    format: pixelFormatToWebGPUFormat(descriptor.format),
+    // RENDER_ATTACHMENT 用于渲染写入；TEXTURE_BINDING 用于 ADR-0018 采样；
+    // COPY_SRC 为后续回读（G4b-2b）预留；COPY_DST 用于 writeTexture 上传。
+    usage:
+      WebGPUTextureUsage.RENDER_ATTACHMENT |
+      WebGPUTextureUsage.TEXTURE_BINDING |
+      WebGPUTextureUsage.COPY_SRC |
+      WebGPUTextureUsage.COPY_DST,
+    mipLevelCount: webgpuMipLevelCount(descriptor.width, descriptor.height, descriptor.mipmaps),
+    sampleCount: descriptor.sampleCount,
+    dimension: '2d',
+  };
+}
+
 export class WebGPUResources {
   readonly caps: GraphicsCapabilities;
   readonly limits: GraphicsLimits;
@@ -549,8 +718,15 @@ export class WebGPUResources {
   private frameOpen = false;
   /** 当前打开帧中已被 draw（顶点 / 索引 / bind group）引用的 Buffer 句柄。 */
   private readonly frameUsedBuffers = new Set<BufferHandle>();
+  /** 当前打开帧中已被 draw / BindGroup 解析 / RenderPass 附件引用的 Texture 句柄。 */
+  private readonly frameUsedTextures = new Set<TextureHandle>();
   /** 帧内写时复制替换下来的旧原生 Buffer，在帧结束（submit / abort）后释放。 */
   private readonly retiredBuffers: WebGPUBuffer[] = [];
+  /** 帧内写时复制替换下来的旧原生 Texture（带句柄归属），在帧结束（submit / abort）后释放。 */
+  private readonly retiredTextures: {
+    readonly handle: TextureHandle;
+    readonly native: WebGPUTexture;
+  }[] = [];
   /**
    * 内部 mipmap blit 缓存（懒创建；随 WebGPUResources 生命周期存活，不计入 resourceCount）。
    * 创建失败时不记录部分 / 失败对象，后续重试可重新创建。
@@ -602,21 +778,28 @@ export class WebGPUResources {
 
   // ── 帧内写时复制跟踪（WebGPUDevice beginFrame / submit / abortFrame 调用） ──
 
-  /** 打开一帧：清空上一帧的 Buffer 引用集合（上一帧的旧原生已在 endWriteTracking 释放）。 */
+  /** 打开一帧：清空上一帧的引用集合（上一帧的旧原生已在 endWriteTracking 释放）。 */
   beginWriteTracking(): void {
     this.frameOpen = true;
     this.frameUsedBuffers.clear();
+    this.frameUsedTextures.clear();
   }
 
-  /** 结束一帧（submit 成功或 abortFrame）：清理引用集合并释放被替换的旧原生 Buffer。 */
+  /** 结束一帧（submit 成功或 abortFrame）：清理引用集合并释放被替换的旧原生 Buffer / Texture。 */
   endWriteTracking(): void {
     this.frameOpen = false;
     this.frameUsedBuffers.clear();
+    this.frameUsedTextures.clear();
     this.releaseRetiredBuffers();
+    this.releaseRetiredTextures();
   }
 
   private markBufferUsed(handle: BufferHandle): void {
     if (this.frameOpen) this.frameUsedBuffers.add(handle);
+  }
+
+  private markTextureUsed(handle: TextureHandle): void {
+    if (this.frameOpen) this.frameUsedTextures.add(handle);
   }
 
   private releaseRetiredBuffers(): void {
@@ -632,6 +815,13 @@ export class WebGPUResources {
     }
   }
 
+  private releaseRetiredTextures(): void {
+    const retired = this.retiredTextures.splice(0, this.retiredTextures.length);
+    for (const entry of retired) {
+      this.destroyNativeTextureBestEffort(entry.native);
+    }
+  }
+
   private destroyNativeBufferBestEffort(native: WebGPUBuffer): void {
     const destroyNative = native.destroy;
     if (typeof destroyNative !== 'function') return;
@@ -639,6 +829,16 @@ export class WebGPUResources {
       destroyNative.call(native);
     } catch {
       // 写时复制失败回滚时的 best-effort 清理。
+    }
+  }
+
+  private destroyNativeTextureBestEffort(native: WebGPUTexture): void {
+    const destroyNative = native.destroy;
+    if (typeof destroyNative !== 'function') return;
+    try {
+      destroyNative.call(native);
+    } catch {
+      // 写时复制失败回滚 / retire 释放时的 best-effort 清理。
     }
   }
 
@@ -745,6 +945,11 @@ export class WebGPUResources {
       sampleCount: resolved.sampleCount,
       ...(desc.label === undefined ? {} : { label: desc.label }),
       view: null,
+      nativeDescriptor: descriptor,
+      renderTargetOwned: false,
+      shadow: null,
+      mipGenerationBase: null,
+      mipWriteReplay: [],
     }) as TextureHandle;
   }
 
@@ -758,6 +963,7 @@ export class WebGPUResources {
   getTextureView(handle: TextureHandle): WebGPUTextureView {
     const texture = this.getResource(handle, 'texture');
     if (texture.view !== null) {
+      this.markTextureUsed(handle);
       return texture.view;
     }
     const native = texture.native;
@@ -773,6 +979,7 @@ export class WebGPUResources {
     }
     const view = this.invokeDevice('Texture.createView', () => createView.call(native));
     texture.view = view;
+    this.markTextureUsed(handle);
     return view;
   }
 
@@ -1259,45 +1466,6 @@ export class WebGPUResources {
       `writeTexture.data 长度 ${byteLength} 不足，至少需要 ${layout.requiredBytes} 字节`,
       '按 bytesPerRow 与 height 计算数据大小，或减小写入区域',
     );
-    // ADR-0026：引擎 writeTexture 数据第 0 行 = v=0（WebGL2 物理布局）；WebGPU 物理
-    // 第 0 行在顶部，这里按写入区域翻转行序并镜像 origin.y，使引擎层数据→v 的映射与
-    // WebGL2 一致（配合 SpriteBatch WGSL 变体的 v'=1-v 与 clip.y 翻转）。
-    const sourceBytes = bytesOfBufferSource(data);
-    const rowBytes = layout.width * layout.bytesPerPixel;
-    const payloadBytes = new Uint8Array(layout.bytesPerRow * layout.height);
-    for (let row = 0; row < layout.height; row += 1) {
-      const targetRow = layout.height - 1 - row;
-      const sourceStart = row * layout.bytesPerRow;
-      payloadBytes.set(
-        sourceBytes.subarray(sourceStart, sourceStart + rowBytes),
-        targetRow * layout.bytesPerRow,
-      );
-    }
-    const destination: WebGPUTextureCopyDestination = {
-      texture: texture.native,
-      mipLevel: layout.mipLevel,
-      origin: [
-        layout.originX,
-        layout.mipHeight - (layout.originY + layout.height),
-        0,
-      ],
-    };
-    // WebGPU writeTexture 无 bytesPerRow / offset 的 256 字节对齐要求（与
-    // copyBufferToTexture 不同）；共享布局已保证整像素行步进与数据长度。
-    const dataLayout: WebGPUImageDataLayout = {
-      offset: 0,
-      bytesPerRow: layout.bytesPerRow,
-      rowsPerImage: layout.height,
-    };
-    const size: WebGPUExtent3D = {
-      width: layout.width,
-      height: layout.height,
-      depthOrArrayLayers: 1,
-    };
-    const payload: WebGPUBufferSource = payloadBytes;
-    this.invokeDeviceVoid('queue.writeTexture', () => {
-      this.device.queue.writeTexture(destination, payload, dataLayout, size);
-    });
     // 与 WebGL2 generateMipmap 同一触发语义：只有完整 mip0 上传才生成 mip 链。
     const isFullMip0Upload =
       layout.mipLevel === 0 &&
@@ -1305,8 +1473,202 @@ export class WebGPUResources {
       layout.originY === 0 &&
       layout.width === layout.mipWidth &&
       layout.height === layout.mipHeight;
+    const sourceBytes = bytesOfBufferSource(data);
+    const textureUsedThisFrame = this.frameOpen && this.frameUsedTextures.has(handle);
+    if (textureUsedThisFrame && texture.renderTargetOwned) {
+      throw new EngineError(
+        'INVALID_STATE',
+        `RenderTarget 自有颜色纹理（句柄 ${handle}）在本帧已被使用后不能再次 writeTexture`,
+        {
+          details: { handle, operation: 'writeTexture.copyOnWrite' },
+          hint: 'WebGPU 帧内写时复制无法从 CPU 影子还原 RenderTarget 的 GPU 渲染内容；请在 beginFrame 之前写入，或使用独立 createTexture 纹理上传 / 采样，避免在同一帧内对已作为附件或采样使用的 colorTexture 再写入',
+        },
+      );
+    }
+    // ADR-0026：引擎 writeTexture 数据第 0 行 = v=0（WebGL2 物理布局）；WebGPU 物理
+    // 第 0 行在顶部，这里按写入区域翻转行序并镜像 origin.y，使引擎层数据→v 的映射与
+    // WebGL2 一致（配合 SpriteBatch WGSL 变体的 v'=1-v 与 clip.y 翻转）。
+    const upload = normalizeTextureUpload(sourceBytes, layout);
+
+    if (textureUsedThisFrame) {
+      this.writeTextureWithCopyOnWrite(
+        handle,
+        texture,
+        layout,
+        sourceBytes,
+        upload,
+        isFullMip0Upload,
+      );
+      return;
+    }
+
+    // 未打开帧、或本帧尚未被任何 BindGroup / draw / RenderPass 引用的纹理：直接写入当前
+    // 原生纹理（+ 按需 mip 生成），与既有调用序列一致。
+    const destination: WebGPUTextureCopyDestination = {
+      texture: texture.native,
+      mipLevel: upload.mipLevel,
+      origin: upload.destinationOrigin,
+    };
+    // WebGPU writeTexture 无 bytesPerRow / offset 的 256 字节对齐要求（与
+    // copyBufferToTexture 不同）；共享布局已保证整像素行步进与数据长度。
+    const payload: WebGPUBufferSource = upload.payload;
+    this.invokeDeviceVoid('queue.writeTexture', () => {
+      this.device.queue.writeTexture(destination, payload, upload.dataLayout, upload.size);
+    });
+
+    if (texture.renderTargetOwned) {
+      // RenderTarget 颜色纹理内容可能来自 GPU 渲染，不维护 CPU 影子，也不支持帧内 COW。
+      if (texture.mipmaps && isFullMip0Upload) {
+        this.generateMipmaps(texture);
+      }
+      return;
+    }
+
+    if (layout.mipLevel === 0) {
+      if (texture.shadow !== null && texture.mipGenerationBase === texture.shadow) {
+        // 保留 mip 生成时的 mip0 快照：之后的部分写入让 mip 链相对当前 mip0 变旧，
+        // COW 重放需要旧快照来精确还原 mip 链（与 WebGL2 generateMipmap 语义一致）。
+        texture.shadow = new Uint8Array(texture.shadow);
+      }
+      if (texture.shadow === null) {
+        texture.shadow = new Uint8Array(texture.width * texture.height * layout.bytesPerPixel);
+      }
+      applyBaseShadowWrite(texture.shadow, texture.width, layout, sourceBytes);
+    } else {
+      texture.mipWriteReplay = [...texture.mipWriteReplay, pendingMipWriteOf(upload)];
+    }
+
     if (texture.mipmaps && isFullMip0Upload) {
       this.generateMipmaps(texture);
+      // 仅生成成功后提交 mip 状态：失败时保留旧的 generation 快照（mip 链可能不完整，
+      // 与既有失败语义一致：mip0 已上传、错误抛给调用方）。
+      texture.mipGenerationBase = texture.shadow;
+      texture.mipWriteReplay = [];
+    }
+  }
+
+  /**
+   * 帧内写时复制（ADR-0026）：纹理在本帧已被引用后再次 writeTexture 时，创建同描述符
+   * 的新原生纹理，按 CPU 影子重放完整内容（含 mip 链 / 显式 mip 写入）并替换记录；
+   * 先前已编码的 draw 继续引用旧原生纹理，后续 draw / BindGroup 解析使用新原生。
+   * 旧原生纹理在帧结束（submit / abortFrame）后销毁。
+   */
+  private writeTextureWithCopyOnWrite(
+    handle: TextureHandle,
+    texture: TextureResource,
+    layout: ResolvedTextureWriteLayout,
+    sourceBytes: Uint8Array,
+    upload: NormalizedTextureUpload,
+    isFullMip0Upload: boolean,
+  ): void {
+    const descriptor = texture.nativeDescriptor;
+    if (descriptor === null) {
+      throw new EngineError(
+        'INTERNAL',
+        'WebGPU Texture 缺少原生描述符，无法执行帧内写时复制',
+        {
+          details: { operation: 'writeTexture.copyOnWrite', stage: 'nativeDescriptor' },
+          hint: '纹理记录必须保存创建时的原生描述符；检查资源层创建 / resize 流程',
+        },
+      );
+    }
+    const bytesPerPixel = layout.bytesPerPixel;
+    let nextShadow = texture.shadow;
+    if (layout.mipLevel === 0) {
+      const byteSize = texture.width * texture.height * bytesPerPixel;
+      const base =
+        texture.shadow !== null && texture.shadow.length === byteSize
+          ? texture.shadow
+          : new Uint8Array(byteSize);
+      nextShadow = new Uint8Array(base);
+      applyBaseShadowWrite(nextShadow, texture.width, layout, sourceBytes);
+    }
+    const triggersGeneration = texture.mipmaps && isFullMip0Upload;
+    const nextMipWriteReplay: readonly PendingMipTextureWrite[] = triggersGeneration
+      ? []
+      : layout.mipLevel > 0
+        ? [...texture.mipWriteReplay, pendingMipWriteOf(upload)]
+        : texture.mipWriteReplay;
+
+    const newNative = this.invokeDevice('createTexture', () =>
+      this.device.createTexture({ ...descriptor }),
+    );
+    try {
+      this.replayTextureContentToNative(texture, newNative, {
+        nextShadow,
+        nextMipWriteReplay,
+        triggersGeneration,
+        baseChanged: layout.mipLevel === 0,
+      });
+    } catch (error) {
+      // 创建 / 重放 / mip 生成任一阶段失败：销毁新原生纹理，旧原生与 shadow 保持不变。
+      this.destroyNativeTextureBestEffort(newNative);
+      throw error;
+    }
+
+    const previous = texture.native;
+    texture.native = newNative;
+    texture.view = null;
+    texture.shadow = nextShadow;
+    texture.mipWriteReplay = nextMipWriteReplay;
+    if (triggersGeneration) {
+      texture.mipGenerationBase = nextShadow;
+    }
+    this.retiredTextures.push({ handle, native: previous });
+  }
+
+  /** 把一个纹理的完整逻辑内容（含 mip 生成状态）重放到新原生纹理。 */
+  private replayTextureContentToNative(
+    texture: TextureResource,
+    native: WebGPUTexture,
+    state: {
+      readonly nextShadow: Uint8Array | null;
+      readonly nextMipWriteReplay: readonly PendingMipTextureWrite[];
+      readonly triggersGeneration: boolean;
+      readonly baseChanged: boolean;
+    },
+  ): void {
+    const uploadFullMip0Shadow = (shadow: Uint8Array): void => {
+      const upload = buildFullShadowUpload(texture.width, texture.height, texture.format, shadow);
+      const destination: WebGPUTextureCopyDestination = {
+        texture: native,
+        mipLevel: upload.mipLevel,
+        origin: upload.destinationOrigin,
+      };
+      const payload: WebGPUBufferSource = upload.payload;
+      this.invokeDeviceVoid('queue.writeTexture', () => {
+        this.device.queue.writeTexture(destination, payload, upload.dataLayout, upload.size);
+      });
+    };
+
+    if (state.triggersGeneration) {
+      if (state.nextShadow !== null) uploadFullMip0Shadow(state.nextShadow);
+      this.generateMipmaps(texture, native);
+    } else if (texture.mipGenerationBase !== null) {
+      const generationBase = texture.mipGenerationBase;
+      uploadFullMip0Shadow(generationBase);
+      this.generateMipmaps(texture, native);
+      // 若之后又发生过 mip0 部分写入（或当前 shadow 与生成快照不同），把当前 mip0
+      // 覆盖回生成后的纹理：mip 链保持旧快照生成的结果，mip0 为最新内容。
+      const shadowMatchesGeneration =
+        !state.baseChanged && texture.shadow === generationBase;
+      if (!shadowMatchesGeneration && state.nextShadow !== null) {
+        uploadFullMip0Shadow(state.nextShadow);
+      }
+    } else if (state.nextShadow !== null) {
+      uploadFullMip0Shadow(state.nextShadow);
+    }
+
+    for (const pending of state.nextMipWriteReplay) {
+      const destination: WebGPUTextureCopyDestination = {
+        texture: native,
+        mipLevel: pending.mipLevel,
+        origin: pending.destinationOrigin,
+      };
+      const payload: WebGPUBufferSource = pending.payload;
+      this.invokeDeviceVoid('queue.writeTexture', () => {
+        this.device.queue.writeTexture(destination, payload, pending.dataLayout, pending.size);
+      });
     }
   }
 
@@ -1379,15 +1741,18 @@ export class WebGPUResources {
    *
    * mip0 已由 `queue.writeTexture` 入队；这里创建独立 CommandEncoder（不改动帧状态 /
    * pending encoder），所有 mip 级渲染通道放在同一 encoder 中，一次 finish + submit。
+   * 帧内 COW 重放时传入新原生纹理，生成结果写入新原生（旧原生保持旧 mip 链）。
    */
-  private generateMipmaps(texture: TextureResource): void {
+  private generateMipmaps(
+    texture: TextureResource,
+    native: WebGPUTexture = texture.native,
+  ): void {
     const levels = webgpuMipLevelCount(texture.width, texture.height, true);
     if (levels <= 1) {
       return;
     }
     const cache = this.ensureMipmapBlitCache();
     const pipeline = this.ensureMipmapBlitPipeline(cache, texture.format);
-    const native = texture.native;
     const createView = native.createView;
     const baseLabel =
       texture.label === undefined
@@ -1508,12 +1873,31 @@ export class WebGPUResources {
       }
       case 'texture': {
         resource.view = null;
+        resource.shadow = null;
+        resource.mipGenerationBase = null;
+        resource.mipWriteReplay = [];
+        const retiredForHandle: WebGPUTexture[] = [];
+        for (let index = this.retiredTextures.length - 1; index >= 0; index -= 1) {
+          const retired = this.retiredTextures[index];
+          if (retired !== undefined && retired.handle === id) {
+            retiredForHandle.push(retired.native);
+            this.retiredTextures.splice(index, 1);
+          }
+        }
         const native = resource.native;
         const destroyNative = native.destroy;
-        if (typeof destroyNative === 'function') {
-          this.invokeDeviceVoid('Texture.destroy', () => {
-            destroyNative.call(native);
-          });
+        try {
+          if (typeof destroyNative === 'function') {
+            this.invokeDeviceVoid('Texture.destroy', () => {
+              destroyNative.call(native);
+            });
+          }
+        } finally {
+          // 帧内被 COW 替换、尚未到帧结束的旧原生纹理随句柄销毁一起清理（best-effort，
+          // 不覆盖当前原生 destroy 的错误语义）。
+          for (const retiredNative of retiredForHandle) {
+            this.destroyNativeTextureBestEffort(retiredNative);
+          }
         }
         break;
       }
@@ -1631,27 +2015,7 @@ export class WebGPUResources {
 
   /** 创建 RenderTarget 颜色附件的原生纹理（不登记资源记录；失败包装为 INTERNAL）。 */
   createTargetColorTextureNative(descriptor: WebGPUTargetColorTextureDescriptor): WebGPUTexture {
-    const nativeDescriptor: WebGPUTextureDescriptor = {
-      ...(descriptor.label === undefined
-        ? {}
-        : { label: `${descriptor.label}:color` }),
-      size: { width: descriptor.width, height: descriptor.height, depthOrArrayLayers: 1 },
-      format: pixelFormatToWebGPUFormat(descriptor.format),
-      // RENDER_ATTACHMENT 用于渲染写入；TEXTURE_BINDING 用于 ADR-0018 采样；
-      // COPY_SRC 为后续回读（G4b-2b）预留；COPY_DST 用于 writeTexture 上传。
-      usage:
-        WebGPUTextureUsage.RENDER_ATTACHMENT |
-        WebGPUTextureUsage.TEXTURE_BINDING |
-        WebGPUTextureUsage.COPY_SRC |
-        WebGPUTextureUsage.COPY_DST,
-      mipLevelCount: webgpuMipLevelCount(
-        descriptor.width,
-        descriptor.height,
-        descriptor.mipmaps,
-      ),
-      sampleCount: descriptor.sampleCount,
-      dimension: '2d',
-    };
+    const nativeDescriptor = buildTargetColorTextureNativeDescriptor(descriptor);
     return this.invokeDevice('createTexture', () => this.device.createTexture(nativeDescriptor));
   }
 
@@ -1703,12 +2067,17 @@ export class WebGPUResources {
       sampleCount: descriptor.sampleCount,
       ...(descriptor.label === undefined ? {} : { label: descriptor.label }),
       view,
+      nativeDescriptor: buildTargetColorTextureNativeDescriptor(descriptor),
+      renderTargetOwned: true,
+      shadow: null,
+      mipGenerationBase: null,
+      mipWriteReplay: [],
     }) as TextureHandle;
   }
 
   /**
    * 替换目标颜色纹理的原生存储（resize）：句柄 id 不变，视图缓存切换为新 view；
-   * 返回旧原生纹理由设备销毁（ADR-0018）。
+   * 返回旧原生纹理由设备销毁（ADR-0018）。新存储内容未定义，CPU 影子 / mip 状态重置。
    */
   replaceTargetColorTexture(
     handle: TextureHandle,
@@ -1722,6 +2091,10 @@ export class WebGPUResources {
     texture.width = descriptor.width;
     texture.height = descriptor.height;
     texture.view = view;
+    texture.nativeDescriptor = buildTargetColorTextureNativeDescriptor(descriptor);
+    texture.shadow = null;
+    texture.mipGenerationBase = null;
+    texture.mipWriteReplay = [];
     return previous;
   }
 

@@ -386,6 +386,7 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
   private readonly persistentFailures = new Map<FakeWebGPUFailureKind, unknown>();
   private readonly endedPasses = new WeakSet<WebGPURenderPassEncoder>();
   private readonly perBufferMapData = new Map<WebGPUBuffer, FakeWebGPUMapDataSource>();
+  private readonly viewToTexture = new WeakMap<WebGPUTextureView, WebGPUTexture>();
   private mapDataSource: FakeWebGPUMapDataSource | undefined;
   private readonly enableBufferMap: boolean;
   private readonly enableBufferGetMappedRange: boolean;
@@ -510,6 +511,11 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
   /** 返回指定种类的全部创建记录。 */
   createdOf(kind: WebGPUObjectKind): readonly FakeWebGPUCreatedRecord[] {
     return this.created.filter((record) => record.kind === kind);
+  }
+
+  /** 返回创建指定 texture view 的原生纹理句柄（用于验证 BindGroup / Pass 绑定到哪个原生纹理）。 */
+  textureOfView(view: WebGPUTextureView): WebGPUTexture | undefined {
+    return this.viewToTexture.get(view);
   }
 
   /** 返回指定种类最近一次创建记录（没有则 undefined）。 */
@@ -642,6 +648,7 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
         this.maybeFail('texture-view');
         const viewId = this.allocateId();
         const view = makeHandle('texture-view');
+        this.viewToTexture.set(view, textureHandle);
         this.created.push({
           id: viewId,
           kind: 'texture-view',

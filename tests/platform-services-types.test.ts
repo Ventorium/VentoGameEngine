@@ -203,6 +203,7 @@ describe('统一错误码常量表', () => {
       'UPDATE_REQUIRED',
       'PACK_NOT_FOUND',
       'PACK_CHECKSUM_MISMATCH',
+      'PACK_STORAGE_BUDGET_EXCEEDED',
       'CONSENT_REQUIRED',
     ];
     for (const code of documented) {

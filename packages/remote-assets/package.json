@@ -1,0 +1,16 @@
+{
+  "name": "@ventogame/remote-assets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame Remote Assets：资源包 manifest 校验、纯 TS SHA-256、断点续传、原子替换/回滚与 Storage Budget（纯核心，传输与存储通过接口注入）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/platform-services": "workspace:*"
+  }
+}

@@ -84,6 +84,8 @@ export type ServiceErrorCode =
   | 'PACK_CHECKSUM_MISMATCH'
   /** 资源包 manifest 的引擎版本 / 资源版本与当前不匹配，必须拒绝加载并回退本地。 */
   | 'PACK_VERSION_MISMATCH'
+  /** 资源包安装会超出本地 Storage Budget，必须在下载前拒绝。 */
+  | 'PACK_STORAGE_BUDGET_EXCEEDED'
 
   // ── compliance ──
   /** 未获得隐私政策 / 用户协议同意。 */
@@ -122,6 +124,7 @@ export const SERVICE_ERROR_CODES = [
   'PACK_NOT_FOUND',
   'PACK_CHECKSUM_MISMATCH',
   'PACK_VERSION_MISMATCH',
+  'PACK_STORAGE_BUDGET_EXCEEDED',
   'CONSENT_REQUIRED',
   'CHANNEL_DISABLED',
 ] as const satisfies readonly ServiceErrorCode[];

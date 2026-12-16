@@ -1,13 +1,14 @@
 # 08 — 平台服务（Platform Services）
 
-> 状态：已生效 ｜ 更新日期：2026-12-15
+> 状态：已生效 ｜ 更新日期：2026-12-16
 > 对应决策：[ADR-0009](../adr/0009-platform-services-layer.md)、[ADR-0012](../adr/0012-distribution-channel.md)、**[ADR-0013](../adr/0013-commercialization-interface-only.md)**
 > 关联：[02-platform-adapter.md](02-platform-adapter.md)、[04-asset-lifecycle.md](04-asset-lifecycle.md)、[platform/](../platform/)、[platform/web-advertising.md](../platform/web-advertising.md)
 
 ## 0. 当前实施阶段：只落接口，不落实现
 
-> **本层在 P0–P3 只交付 TypeScript 接口 + Capability 类型 + 统一错误码，不实现任何渠道适配器。**
+> **商业化/渠道服务（account / ads / commerce / update / compliance / social / analytics / gameplay-state）在 P0–P3 只交付 TypeScript 接口 + Capability 类型 + 统一错误码，不实现任何渠道适配器。**
 > 实现推迟到 P4（第一个真实渠道）与 P5（按项目声明的 `targets` 逐个实现）。见 [ADR-0013](../adr/0013-commercialization-interface-only.md)。
+> **范围决议（ADR-0028 §3）**：`remote-assets` 属于远程资源分发基础设施，不在商业化清单中，已在 P2 实现纯核心客户端（`@ventogame/remote-assets`，注入 transport/storage）；account / update / compliance / analytics 骨架按 ADR-0013 推迟至 P4/P5。
 
 具体含义：
 
@@ -368,7 +369,8 @@ export interface GameplayStateService {
 | `AUTH_FAILED` / `SESSION_EXPIRED` | 登录失败 / 会话过期 |
 | `PAY_FAILED` / `ORDER_PENDING` | 支付失败 / 订单待确认 |
 | `UPDATE_REQUIRED` | 版本过旧，需强制更新 |
-| `PACK_NOT_FOUND` / `PACK_CHECKSUM_MISMATCH` | 资源包缺失 / 校验失败 |
+| `PACK_NOT_FOUND` / `PACK_CHECKSUM_MISMATCH` / `PACK_VERSION_MISMATCH` | 资源包缺失 / 校验失败 / 引擎或资源版本不匹配（回退本地） |
+| `PACK_STORAGE_BUDGET_EXCEEDED` | 远程资源包超出 Storage Budget（下载前拒绝，不产生半成品；ADR-0028 新增） |
 | `CONSENT_REQUIRED` | 未获得隐私/协议同意 |
 
 > **注意：`not_shown`（没有广告可投）不是错误。** 它是 `AdResult.outcome` 的一个正常取值，不走错误通道。把它做成错误码会导致业务把"暂时没广告"当成故障处理。
@@ -574,13 +576,25 @@ type Capability =
   `assetVersion` / 每文件 `checksum`）、`PackResult`（只有校验通过并完成原子替换才 `ready`）、
   `PackPresence`、`StorageBudget`；`resume` 与 `atomicReplace` 作为**能力**表达，
   不支持断点续传时中断必须整体重来且不留半成品。
+- **实现状态（2026-12-16，ADR-0028）**：`@ventogame/remote-assets` 纯核心实现已落地——
+  零依赖纯 TS SHA-256（`sha256:<64 位小写 hex>`）、`PackStorage`/`PackTransport` 注入接口、
+  `MemoryPackStorage` / `HttpPackTransport`、`RemoteAssetClient implements RemoteAssetService`：
+  `caps` 如实（`resume = transport.supportsRange && storage.supportsAppend`，`atomicReplace = storage.supportsAtomicReplace`）、
+  默认 URL 与 asset-compiler 输出布局一致（`packs/<packId>/manifest.json` + `packs/<packId>/<path>`）、
+  暂存 `.incoming/` → 全部文件 SHA-256 校验 → `renamePrefix` 原子替换、校验失败/原子失败回滚旧包并清理暂存、
+  版本不匹配 `PACK_VERSION_MISMATCH` 不动本地、分段 Range 续传（206/200/416 处理）、
+  Storage Budget 下载前拒绝、`evictPack` 幂等、同 pack 并发去重与进度不伪造。
+  证据：fake transport/storage 单测与集成（等级 1）；`tools/spikes/remote-assets-http/`
+  本机真实 Bun.serve HTTP + 临时文件系统 49/49（等级 2 仅本机本地，非远程 CDN/真机）。
+  未实现：浏览器/小游戏持久化 `PackStorage` 适配器（须按平台语义验证 `supportsAtomicReplace`）、
+  真实 CDN/TLS/鉴权/压缩/差分包、超时取消重试与流式写盘；生产化 GraphicsDevice `AssetUploader` 适配器待后续。
 
 ### 9.9 错误码：§4 的补充
 
 在 §4 表格之外补齐接口形状必须表达的几种情形（全部与 §4 不冲突）：
 `SERVICE_NOT_PROVIDED`、`INVALID_ARGUMENT`、`USER_CANCELLED`、`PLATFORM_REJECTED`、
 `NETWORK_FAILED`、`SERVER_VERIFICATION_REQUIRED`、`PLATFORM_ERROR`（平台原始错误透传，
-原始码在 `platformCode` / `platformMessage`）、`INTERNAL`、`PACK_VERSION_MISMATCH`。
+原始码在 `platformCode` / `platformMessage`）、`INTERNAL`、`PACK_VERSION_MISMATCH`、`PACK_STORAGE_BUDGET_EXCEEDED`（2026-12-16，ADR-0028 新增，非商业化）。
 
 `ServiceError` 结构与 `EngineError` 对齐（`code` / `details` / `hint`），
 但**是纯数据而非 Error 实例**——本包不依赖 Runtime Core，也不提供构造与抛出逻辑。

@@ -615,8 +615,9 @@ describe('G2b 前置 — 文档契约（07 §13）', () => {
     expect(doc).toContain('WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE');
     expect(doc).toContain('resolveTextureWriteLayout');
     expect(doc).toContain('UNPACK_ROW_LENGTH');
-    // G2d 落地后状态句同步为 G2b/G2c/G2d 已落地、context restore 与 WebGPU 尚未实现
+    // 2026-12-16 ADR-0029 后状态句同步为 WebGPU 后端 L0 已落地、context restore 尚未实现
     expect(doc).toContain('WebGL2 后端的资源与管线（G2b）、draw / 帧状态机（G2c）与 readPixels / 截图（G2d，ADR-0020）已落地');
-    expect(doc).toContain('context restore 与 WebGPU 后端尚未实现');
+    expect(doc).toContain('context restore 尚未实现');
+    expect(doc).toContain('WebGPU 后端 L0 设备/绘制/真实回读/mipmap/帧内写 COW');
   });
 });

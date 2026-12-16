@@ -10,9 +10,12 @@
  *   submit / present / abortFrame 后清空缓存；可选屏幕深度纹理延迟创建并随尺寸同步；
  * - 帧状态机（ADR-0017）：beginFrame / submit / present / abortFrame；submit 时
  *   finish + queue.submit；abort 不提交；
- * - 帧内 Buffer 写时复制（ADR-0026）：`beginFrame` 开启资源层跟踪，`submit` / `abortFrame`
- *   结束并释放被替换的旧原生 Buffer，使 `writeBuffer` 在 WebGL2 命令流语义下保持一致
- *   （WebGPU `queue.writeBuffer` 是队列时间线操作，不能用它在本帧内按 draw 顺序区分多次写入）；
+ * - 帧内 Buffer / Texture 写时复制（ADR-0026）：`beginFrame` 开启资源层跟踪，`submit` /
+ *   `abortFrame` 结束并释放被替换的旧原生 Buffer / Texture，使 `writeBuffer` /
+ *   `writeTexture` 在 WebGL2 命令流语义下保持一致（WebGPU 队列上传是队列时间线操作，
+ *   不能用它在本帧内按 draw 顺序区分多次写入）；RenderPass 附件获取颜色纹理视图时
+ *   标记该颜色纹理在本帧已使用，RenderTarget 自有颜色纹理帧内使用后再次 `writeTexture`
+ *   显式报 `INVALID_STATE`（GPU 渲染内容无法由 CPU 影子还原）；
  * - 像素回读（ADR-0020 / ADR-0025）：同步 `readPixels` 固定 `CAPABILITY_UNAVAILABLE`
  *   （WebGPU 没有合法的同步等待路径，hint 指向 `readPixelsAsync` / `captureScreenshotAsync`）；
  *   异步 `readPixelsAsync` 走 `copyTextureToBuffer` + staging Buffer（`MAP_READ | COPY_DST`）
@@ -1241,6 +1244,10 @@ export class WebGPUDevice implements GraphicsDevice {
       let view: WebGPUTextureView;
       if (state.kind === 'screen') {
         view = this.ensureScreenFrameTexture().view;
+      } else if (state.colorTexture !== null) {
+        // 通过资源记录取当前视图（同时把颜色纹理标记为本帧已作为附件使用；若其被
+        // writeTexture 帧内 COW 替换会显式拒绝，保证附件 / 采样视图与原生纹理同步）。
+        view = this.resources.getTextureView(state.colorTexture);
       } else {
         view = state.colorView;
       }
