@@ -63,7 +63,10 @@ describe('第四轮验收 — 文档一致性（ADR-0018 / 01 / 07 与关联文�
     expect(doc).toContain('`present()` 失败不改变待 present 状态，可重试');
     expect(doc).toContain('屏幕目标与 MSAA 目标返回 `null`');
     expect(doc).toContain('`RenderTarget.colorTexture`（ADR-0018）');
-    expect(doc).toContain('**WebGL2 / WebGPU 后端尚未实现**');
+    // 2026-12-16 G2b：WebGL2 资源与管线落地，文档状态句改为
+    // "WebGL2 后端的资源与管线（G2b）已落地；WebGL2 draw / 帧与 WebGPU 后端尚未实现"。
+    expect(doc).toContain('WebGL2 后端的资源与管线（G2b）已落地');
+    expect(doc).toContain('WebGL2 draw / 帧与 WebGPU 后端尚未实现');
     // 旧入口点字段已从当前 API 文档移除（ADR-0016 背景中的历史提及不算）。
     expect(doc).not.toContain('vertexEntryPoint');
     expect(doc).not.toContain('fragmentEntryPoint');

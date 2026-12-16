@@ -441,19 +441,24 @@ export function resolveWebGL2UniformBindingRange(input: {
   readonly sizeBytes: number;
   readonly bufferSize: number;
   readonly alignment: number;
-  readonly group: number;
+  /**
+   * 所属 bind group 槽位；BindGroup 创建时还不知道 group 下标，可省略。
+   * 省略时错误消息只带 binding（不伪造 group 0）。
+   */
+  readonly group?: number;
   readonly binding: number;
 }): { readonly offsetBytes: number; readonly sizeBytes: number } {
   const { offsetBytes, sizeBytes, bufferSize, alignment, group, binding } = input;
+  const label = group === undefined ? `binding ${binding}` : `group ${group} binding ${binding}`;
   if (!Number.isSafeInteger(offsetBytes) || offsetBytes < 0) {
-    invalid(`group ${group} binding ${binding} 的 offsetBytes 必须是非负整数，收到 ${String(offsetBytes)}`);
+    invalid(`${label} 的 offsetBytes 必须是非负整数，收到 ${String(offsetBytes)}`);
   }
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-    invalid(`group ${group} binding ${binding} 的 sizeBytes 必须为正整数，收到 ${String(sizeBytes)}`);
+    invalid(`${label} 的 sizeBytes 必须为正整数，收到 ${String(sizeBytes)}`);
   }
   if (offsetBytes + sizeBytes > bufferSize) {
     invalid(
-      `group ${group} binding ${binding} 的绑定范围越界：offset ${offsetBytes} + size ${sizeBytes} 超过 buffer.size ${bufferSize}`,
+      `${label} 的绑定范围越界：offset ${offsetBytes} + size ${sizeBytes} 超过 buffer.size ${bufferSize}`,
       '缩小绑定范围或创建更大的 Buffer',
     );
   }
@@ -461,7 +466,7 @@ export function resolveWebGL2UniformBindingRange(input: {
     Number.isSafeInteger(alignment) && alignment > 0 ? alignment : 1;
   if (offsetBytes % safeAlignment !== 0) {
     invalid(
-      `group ${group} binding ${binding} 的 offsetBytes ${offsetBytes} 未按 uniformBufferOffsetAlignment=${safeAlignment} 对齐`,
+      `${label} 的 offsetBytes ${offsetBytes} 未按 uniformBufferOffsetAlignment=${safeAlignment} 对齐`,
       'Uniform Buffer 偏移必须是 uniformBufferOffsetAlignment 的整数倍',
       { offsetBytes, alignment: safeAlignment },
     );

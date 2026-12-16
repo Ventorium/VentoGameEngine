@@ -23,7 +23,6 @@ import type {
   BindGroupEntry,
   BindGroupLayoutDesc,
   BindGroupLayoutEntry,
-  BindGroupLayoutEntryKind,
   ShaderStage,
 } from '../api/bindings';
 import type {
@@ -46,23 +45,16 @@ import type {
 } from '../api/handles';
 import { allocateRenderTargetId, allocateResourceHandle } from '../api/ids';
 import type {
-  BlendMode,
   BufferDesc,
   BufferUsage,
-  CullMode,
   IndexFormat,
   PipelineDesc,
-  PrimitiveTopology,
   SamplerDesc,
   ShaderBindingMeta,
   ShaderDesc,
-  ShaderTextureBindingKind,
   TextureDesc,
   TextureWriteOptions,
   TextureUsage,
-  VertexAttribute,
-  VertexBufferLayout,
-  VertexFormat,
 } from '../api/resources';
 import type {
   PixelFormat,
@@ -74,6 +66,27 @@ import type {
 } from '../api/render-target';
 import { resolveRenderTargetDescriptor } from '../api/render-target';
 import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
+import {
+  BUFFER_USAGES,
+  INDEX_FORMATS,
+  SHADER_STAGES,
+  TEXTURE_USAGES,
+  VERTEX_FORMAT_BYTE_SIZES,
+  assertFloatRenderTargetCapability,
+  assertFiniteNumber,
+  assertNonNegativeInteger,
+  assertPositiveInteger,
+  assertSampleCountCapability,
+  assertShaderBindingMeta,
+  assertUsageList,
+  buildBindGroupLayoutEntries,
+  cloneShaderBindingMeta,
+  resolveBufferBindingRange,
+  resolvePipelineOptions,
+  resolvePipelineVertexBufferLayouts,
+  resolveSamplerDesc,
+} from '../api/validation';
+import type { PipelineVertexBufferLayout } from '../api/validation';
 import { NullRenderTarget } from './null-render-target';
 
 export const NULL_GRAPHICS_LIMITS: GraphicsLimits = Object.freeze({
@@ -161,14 +174,6 @@ interface ShaderResource {
   readonly bindings: ShaderBindingMeta | null;
 }
 
-/** 管线内规范化后的顶点缓冲布局（供 draw 时做容量校验）。 */
-interface PipelineVertexBufferLayout {
-  readonly slot: number;
-  readonly arrayStride: number;
-  readonly stepMode: 'vertex' | 'instance';
-  readonly attributes: readonly VertexAttribute[];
-}
-
 interface PipelineResource {
   readonly kind: 'pipeline';
   readonly bindGroupLayouts: readonly BindGroupLayoutHandle[];
@@ -196,207 +201,6 @@ type ResourceRecord =
   | PipelineResource
   | BindGroupLayoutResource
   | BindGroupResource;
-
-const BUFFER_USAGES: readonly BufferUsage[] = [
-  'vertex',
-  'index',
-  'uniform',
-  'storage',
-  'copy-src',
-  'copy-dst',
-];
-const TEXTURE_USAGES: readonly TextureUsage[] = [
-  'sampled',
-  'render-target',
-  'storage',
-  'copy-src',
-  'copy-dst',
-];
-const FILTER_MODES = ['nearest', 'linear'] as const;
-const WRAP_MODES = ['clamp-to-edge', 'repeat', 'mirror-repeat'] as const;
-const SHADER_STAGES: readonly ShaderStage[] = ['vertex', 'fragment', 'compute'];
-const BIND_GROUP_LAYOUT_ENTRY_KINDS: readonly BindGroupLayoutEntryKind[] = [
-  'uniform-buffer',
-  'texture',
-  'sampler',
-  'storage-buffer',
-  'storage-texture',
-];
-const PRIMITIVE_TOPOLOGIES: readonly PrimitiveTopology[] = [
-  'triangle-list',
-  'triangle-strip',
-  'line-list',
-  'point-list',
-];
-const BLEND_MODES: readonly BlendMode[] = ['none', 'alpha', 'additive'];
-const CULL_MODES: readonly CullMode[] = ['none', 'front', 'back'];
-const INDEX_FORMATS: readonly IndexFormat[] = ['uint16', 'uint32'];
-const SHADER_TEXTURE_BINDING_KINDS: readonly ShaderTextureBindingKind[] = [
-  'sampled-texture',
-  'storage-texture',
-  'depth-texture',
-  'external-texture',
-];
-
-/** VertexFormat → 字节数（仅用于布局边界校验，不做真实格式转换）。 */
-const VERTEX_FORMAT_BYTE_SIZES: Record<VertexFormat, number> = {
-  float32: 4,
-  'float32x2': 8,
-  'float32x3': 12,
-  'float32x4': 16,
-  uint8x4: 4,
-  uint16x2: 4,
-  uint16x4: 8,
-};
-
-function assertPositiveInteger(value: number, name: string): void {
-  assertArgument(
-    Number.isInteger(value) && value > 0,
-    `${name} 必须是正整数，收到 ${String(value)}`,
-    `${name} 至少为 1，且不能是小数`,
-  );
-}
-
-function assertNonNegativeInteger(value: number, name: string): void {
-  assertArgument(
-    Number.isInteger(value) && value >= 0,
-    `${name} 必须是非负整数，收到 ${String(value)}`,
-    `${name} 不能是负数或小数`,
-  );
-}
-
-function assertFiniteNumber(value: number, name: string): void {
-  assertArgument(
-    typeof value === 'number' && Number.isFinite(value),
-    `${name} 必须是有限数字，收到 ${String(value)}`,
-    `${name} 不能是 NaN / Infinity 或非数字`,
-  );
-}
-
-function assertUsageList<T extends string>(
-  usage: readonly T[] | undefined,
-  allowed: readonly T[],
-  context: string,
-): void {
-  const list = usage ?? [];
-  assertArgument(
-    list.length > 0,
-    `${context} 的 usage 不能为空`,
-    `可用值：${allowed.join(' / ')}`,
-  );
-  for (const item of list) {
-    assertArgument(
-      allowed.includes(item),
-      `${context} 不支持的 usage: ${String(item)}`,
-      `可用值：${allowed.join(' / ')}`,
-    );
-  }
-}
-
-function assertNonEmptyString(value: unknown, name: string): void {
-  assertArgument(
-    typeof value === 'string' && value.trim().length > 0,
-    `${name} 必须是非空字符串，收到 ${String(value)}`,
-    '绑定映射里的名字必须来自构建期 naga meta',
-  );
-}
-
-/** 校验 ShaderBindingLocation 结构（group / binding 非负整数，name 若提供则非空）。 */
-function assertBindingLocation(value: unknown, context: string): void {
-  assertArgument(
-    value !== null && typeof value === 'object',
-    `${context} 必须是对象`,
-    '结构形如 { group, binding, name? }',
-  );
-  const location = value as { readonly group?: unknown; readonly binding?: unknown; readonly name?: unknown };
-  assertArgument(
-    typeof location.group === 'number' &&
-      Number.isInteger(location.group) &&
-      location.group >= 0,
-    `${context}.group 必须是非负整数，收到 ${String(location.group)}`,
-    'group 对应 WGSL 的 @group',
-  );
-  assertArgument(
-    typeof location.binding === 'number' &&
-      Number.isInteger(location.binding) &&
-      location.binding >= 0,
-    `${context}.binding 必须是非负整数，收到 ${String(location.binding)}`,
-    'binding 对应 WGSL 的 @binding',
-  );
-  if (location.name !== undefined) {
-    assertNonEmptyString(location.name, `${context}.name`);
-  }
-}
-
-/** 校验 ShaderDesc.bindings（ADR-0016）；只校验结构，不做运行时推断。 */
-function assertShaderBindingMeta(meta: unknown): void {
-  assertArgument(
-    meta !== null && typeof meta === 'object',
-    'Shader.bindings 必须是对象',
-    '结构形如 { uniformBlocks: [], textures: [] }',
-  );
-  const raw = meta as { readonly uniformBlocks?: unknown; readonly textures?: unknown };
-  assertArgument(
-    Array.isArray(raw.uniformBlocks),
-    'Shader.bindings.uniformBlocks 必须是数组',
-    '传入构建期 naga meta 拆出的 uniform block 映射列表',
-  );
-  assertArgument(
-    Array.isArray(raw.textures),
-    'Shader.bindings.textures 必须是数组',
-    '传入构建期 naga meta 拆出的 texture 映射列表',
-  );
-
-  for (const [index, block] of (raw.uniformBlocks as readonly unknown[]).entries()) {
-    const context = `Shader.bindings.uniformBlocks[${index}]`;
-    assertArgument(
-      block !== null && typeof block === 'object',
-      `${context} 必须是对象`,
-      '结构形如 { group, binding, name?, glslName }',
-    );
-    assertBindingLocation(block, context);
-    const rawBlock = block as { readonly glslName?: unknown };
-    assertNonEmptyString(rawBlock.glslName, `${context}.glslName`);
-  }
-
-  for (const [index, texture] of (raw.textures as readonly unknown[]).entries()) {
-    const context = `Shader.bindings.textures[${index}]`;
-    assertArgument(
-      texture !== null && typeof texture === 'object',
-      `${context} 必须是对象`,
-      '结构形如 { kind, glslName, texture, sampler? }',
-    );
-    const rawTexture = texture as {
-      readonly kind?: unknown;
-      readonly glslName?: unknown;
-      readonly texture?: unknown;
-      readonly sampler?: unknown;
-    };
-    assertArgument(
-      typeof rawTexture.kind === 'string' &&
-        (SHADER_TEXTURE_BINDING_KINDS as readonly string[]).includes(rawTexture.kind),
-      `${context}.kind 非法：${String(rawTexture.kind)}`,
-      `可用类型：${SHADER_TEXTURE_BINDING_KINDS.join(' / ')}`,
-    );
-    assertNonEmptyString(rawTexture.glslName, `${context}.glslName`);
-    assertBindingLocation(rawTexture.texture, `${context}.texture`);
-    if (rawTexture.sampler !== undefined) {
-      assertBindingLocation(rawTexture.sampler, `${context}.sampler`);
-    }
-  }
-}
-
-/** 复制已校验的 binding meta，避免调用方后续修改影响已创建句柄。 */
-function cloneShaderBindingMeta(meta: ShaderBindingMeta): ShaderBindingMeta {
-  return {
-    uniformBlocks: meta.uniformBlocks.map((block) => ({ ...block })),
-    textures: meta.textures.map((texture) => ({
-      ...texture,
-      texture: { ...texture.texture },
-      ...(texture.sampler === undefined ? {} : { sampler: { ...texture.sampler } }),
-    })),
-  };
-}
 
 interface NullEncoderHooks {
   validateTargetId(targetId: RenderTargetId): void;
@@ -537,43 +341,8 @@ export class NullGraphicsDevice implements GraphicsDevice {
   }
 
   createSampler(desc: SamplerDesc): SamplerHandle {
-    const filter = desc.filter ?? 'linear';
-    const wrap = desc.wrap ?? 'clamp-to-edge';
-    assertArgument(
-      FILTER_MODES.includes(filter),
-      `不支持的 Sampler filter: ${String(filter)}`,
-      `可用值：${FILTER_MODES.join(' / ')}`,
-    );
-    assertArgument(
-      WRAP_MODES.includes(wrap),
-      `不支持的 Sampler wrap: ${String(wrap)}`,
-      `可用值：${WRAP_MODES.join(' / ')}`,
-    );
-    const anisotropy = desc.anisotropy ?? 1;
-    assertArgument(
-      Number.isInteger(anisotropy) && anisotropy >= 1,
-      `Sampler.anisotropy 必须是 >= 1 的整数，收到 ${String(anisotropy)}`,
-      'anisotropy 缺省为 1',
-    );
-    // anisotropy === 1 是恒等设置，不需要设备支持；> 1 时必须如实受 limits.maxAnisotropy 约束，
-    // 不得静默 clamp（AGENTS 红线 14）。maxAnisotropy 无效（非正整数）按不支持处理。
-    if (anisotropy > 1) {
-      const maxAnisotropy = this.limits.maxAnisotropy;
-      if (
-        !Number.isInteger(maxAnisotropy) ||
-        maxAnisotropy < 1 ||
-        anisotropy > maxAnisotropy
-      ) {
-        throw new EngineError(
-          'CAPABILITY_UNAVAILABLE',
-          `当前设备不支持 Sampler.anisotropy=${anisotropy}（maxAnisotropy=${String(maxAnisotropy)}）`,
-          {
-            details: { requested: anisotropy, maxAnisotropy },
-            hint: '降低 anisotropy 至设备上限，或使用支持各向异性过滤的设备/扩展',
-          },
-        );
-      }
-    }
+    // 采样器描述校验与能力门控与 WebGL2 后端共用同一份实现（api/validation.ts）。
+    resolveSamplerDesc(desc, this.limits);
     return this.allocate({ kind: 'sampler' }) as SamplerHandle;
   }
 
@@ -653,7 +422,7 @@ export class NullGraphicsDevice implements GraphicsDevice {
       `RenderPipeline 两阶段语言不一致：vertexShader 为 ${vertexShader.language}，fragmentShader 为 ${fragmentShader.language}`,
       '同一管线的两个阶段必须使用同一语言的着色器变体（不得 WGSL 与 GLSL 混用）',
     );
-    const vertexBuffers = this.validateVertexBuffers(desc.vertexBuffers);
+    const vertexBuffers = resolvePipelineVertexBufferLayouts(desc.vertexBuffers, this.limits);
     const layoutHandles = desc.bindGroupLayouts ?? [];
     assertArgument(
       Array.isArray(layoutHandles),
@@ -668,36 +437,7 @@ export class NullGraphicsDevice implements GraphicsDevice {
     for (const layout of layoutHandles) {
       this.assertResourceKind(layout, 'bind-group-layout');
     }
-    const resolved = resolveRenderTargetDescriptor({
-      width: 1,
-      height: 1,
-      colorFormat: desc.colorFormat ?? 'RGBA8',
-      depthFormat: desc.depthFormat ?? null,
-      sampleCount: desc.sampleCount ?? 1,
-    });
-    if (resolved.colorFormat === 'RGBA16F') {
-      this.assertFloatRenderTargetSupported('RenderPipeline.colorFormat');
-    }
-    this.assertSampleCountSupported(resolved.sampleCount, 'RenderPipeline');
-
-    const primitive = desc.primitive ?? 'triangle-list';
-    assertArgument(
-      PRIMITIVE_TOPOLOGIES.includes(primitive),
-      `不支持的 Pipeline primitive: ${String(primitive)}`,
-      `可用值：${PRIMITIVE_TOPOLOGIES.join(' / ')}`,
-    );
-    const blend = desc.blend ?? 'none';
-    assertArgument(
-      BLEND_MODES.includes(blend),
-      `不支持的 Pipeline blend: ${String(blend)}`,
-      `可用值：${BLEND_MODES.join(' / ')}`,
-    );
-    const cullMode = desc.cullMode ?? 'none';
-    assertArgument(
-      CULL_MODES.includes(cullMode),
-      `不支持的 Pipeline cullMode: ${String(cullMode)}`,
-      `可用值：${CULL_MODES.join(' / ')}`,
-    );
+    resolvePipelineOptions(desc, this.caps);
     return this.allocate({
       kind: 'pipeline',
       bindGroupLayouts: [...layoutHandles],
@@ -706,67 +446,8 @@ export class NullGraphicsDevice implements GraphicsDevice {
   }
 
   createBindGroupLayout(desc: BindGroupLayoutDesc): BindGroupLayoutHandle {
-    assertArgument(
-      Array.isArray(desc.entries),
-      'BindGroupLayout.entries 必须是数组',
-      '传入绑定声明列表（可以是空数组）',
-    );
-    const entries = new Map<number, BindGroupLayoutEntry>();
-    for (const entry of desc.entries) {
-      assertArgument(
-        Number.isInteger(entry.binding) && entry.binding >= 0,
-        `BindGroupLayout.entries 的 binding 必须是非负整数，收到 ${String(entry.binding)}`,
-        'binding 对应 WGSL 的 @binding，不能为负数或小数',
-      );
-      assertArgument(
-        !entries.has(entry.binding),
-        `BindGroupLayout 中 binding ${entry.binding} 重复声明`,
-        '同一个 layout 内 binding 必须唯一',
-      );
-      assertArgument(
-        Array.isArray(entry.visibility) && entry.visibility.length > 0,
-        `binding ${entry.binding} 的 visibility 不能为空`,
-        `可见性至少包含一个阶段：${SHADER_STAGES.join(' / ')}`,
-      );
-      for (const stage of entry.visibility) {
-        assertArgument(
-          SHADER_STAGES.includes(stage),
-          `binding ${entry.binding} 的 visibility 含有非法阶段 ${String(stage)}`,
-          `可用阶段：${SHADER_STAGES.join(' / ')}`,
-        );
-      }
-      assertArgument(
-        BIND_GROUP_LAYOUT_ENTRY_KINDS.includes(entry.kind),
-        `binding ${entry.binding} 的 kind 非法：${String(entry.kind)}`,
-        `可用类型：${BIND_GROUP_LAYOUT_ENTRY_KINDS.join(' / ')}`,
-      );
-      if (entry.visibility.includes('compute')) {
-        this.assertCapabilitySupported(
-          this.caps.compute,
-          'compute',
-          `binding ${entry.binding} 声明了 compute 可见性`,
-        );
-      }
-      if (entry.kind === 'storage-buffer') {
-        this.assertCapabilitySupported(
-          this.caps.storageBuffer,
-          'storageBuffer',
-          `binding ${entry.binding} 声明了 storage-buffer`,
-        );
-      }
-      if (entry.kind === 'storage-texture') {
-        this.assertCapabilitySupported(
-          this.caps.storageTexture,
-          'storageTexture',
-          `binding ${entry.binding} 声明了 storage-texture`,
-        );
-      }
-      entries.set(entry.binding, {
-        binding: entry.binding,
-        visibility: [...entry.visibility],
-        kind: entry.kind,
-      });
-    }
+    // 条目校验与 compute / storage 能力门控与 WebGL2 后端共用（api/validation.ts）。
+    const entries = buildBindGroupLayoutEntries(desc, this.caps);
     return this.allocate({ kind: 'bind-group-layout', entries }) as BindGroupLayoutHandle;
   }
 
@@ -1075,165 +756,6 @@ export class NullGraphicsDevice implements GraphicsDevice {
     return shader;
   }
 
-  /**
-   * 校验顶点输入布局并返回规范化后的布局列表（供 draw 做容量校验）。
-   *
-   * 共同子集规则（WebGPU / WebGL2）：
-   * - slot 非负且 < maxVertexBuffers、管线内唯一；
-   * - arrayStride 4 字节对齐、<= maxVertexBufferArrayStride，声明了 attributes 时必须 > 0；
-   * - attribute offset 4 字节对齐，offset + 格式字节数 <= arrayStride；
-   * - shaderLocation 0..maxVertexAttributes-1 且在管线内唯一；
-   * - stepMode 仅 vertex / instance。
-   */
-  private validateVertexBuffers(
-    layouts: readonly VertexBufferLayout[] | undefined,
-  ): PipelineVertexBufferLayout[] {
-    if (layouts === undefined) return [];
-    assertArgument(
-      Array.isArray(layouts),
-      'RenderPipeline.vertexBuffers 必须是数组',
-      '按槽位声明 VertexBufferLayout 列表（可以是空数组）',
-    );
-
-    const normalized: PipelineVertexBufferLayout[] = [];
-    const seenSlots = new Set<number>();
-    const seenLocations = new Set<number>();
-    for (const [index, layout] of (layouts as readonly unknown[]).entries()) {
-      const context = `RenderPipeline.vertexBuffers[${index}]`;
-      assertArgument(
-        layout !== null && typeof layout === 'object',
-        `${context} 必须是对象`,
-        '结构形如 { slot, arrayStride, stepMode?, attributes }',
-      );
-      const raw = layout as {
-        readonly slot?: unknown;
-        readonly arrayStride?: unknown;
-        readonly stepMode?: unknown;
-        readonly attributes?: unknown;
-      };
-
-      const slot = raw.slot;
-      assertArgument(
-        typeof slot === 'number' && Number.isInteger(slot) && slot >= 0,
-        `${context}.slot 必须是非负整数，收到 ${String(slot)}`,
-        'slot 与 setVertexBuffer(slot, ...) 对应',
-      );
-      this.assertVertexSlot(slot);
-      assertArgument(
-        !seenSlots.has(slot),
-        `${context}.slot ${slot} 在同一管线内重复声明`,
-        '同一 pipeline 内每个 vertex buffer 槽位只能声明一次',
-      );
-      seenSlots.add(slot);
-
-      const arrayStride = raw.arrayStride;
-      assertArgument(
-        typeof arrayStride === 'number' &&
-          Number.isInteger(arrayStride) &&
-          arrayStride >= 0,
-        `${context}.arrayStride 必须是非负整数，收到 ${String(arrayStride)}`,
-        'arrayStride 不能为负数或小数',
-      );
-      assertArgument(
-        arrayStride % 4 === 0,
-        `${context}.arrayStride ${arrayStride} 未 4 字节对齐`,
-        'arrayStride 必须是 4 的倍数（WebGPU / WebGL2 共同子集）',
-      );
-      assertArgument(
-        arrayStride <= this.limits.maxVertexBufferArrayStride,
-        `${context}.arrayStride ${arrayStride} 超过 maxVertexBufferArrayStride=${this.limits.maxVertexBufferArrayStride}`,
-        '减小步进或使用具备更高限制的设备',
-      );
-      assertArgument(
-        Array.isArray(raw.attributes),
-        `${context}.attributes 必须是数组`,
-        '传入该槽位的 VertexAttribute 列表（可以是空数组）',
-      );
-      const attributes = raw.attributes as readonly unknown[];
-      if (attributes.length > 0) {
-        assertArgument(
-          arrayStride > 0,
-          `${context}.arrayStride 在声明 attributes 时必须 > 0，收到 ${arrayStride}`,
-          '非零属性的步进必须描述相邻顶点的字节距离',
-        );
-      }
-
-      const stepMode = raw.stepMode ?? 'vertex';
-      assertArgument(
-        stepMode === 'vertex' || stepMode === 'instance',
-        `${context}.stepMode 非法：${String(stepMode)}`,
-        '可用值：vertex / instance',
-      );
-
-      for (const [attributeIndex, attribute] of attributes.entries()) {
-        const attributeContext = `${context}.attributes[${attributeIndex}]`;
-        assertArgument(
-          attribute !== null && typeof attribute === 'object',
-          `${attributeContext} 必须是对象`,
-          '结构形如 { shaderLocation, offset, format }',
-        );
-        const rawAttribute = attribute as {
-          readonly shaderLocation?: unknown;
-          readonly offset?: unknown;
-          readonly format?: unknown;
-        };
-        const shaderLocation = rawAttribute.shaderLocation;
-        assertArgument(
-          typeof shaderLocation === 'number' &&
-            Number.isInteger(shaderLocation) &&
-            shaderLocation >= 0,
-          `${attributeContext}.shaderLocation 必须是非负整数，收到 ${String(shaderLocation)}`,
-          'shaderLocation 对应 WGSL 顶点输入的 @location',
-        );
-        assertArgument(
-          shaderLocation < this.limits.maxVertexAttributes,
-          `${attributeContext}.shaderLocation ${shaderLocation} 超过上限（maxVertexAttributes=${this.limits.maxVertexAttributes}）`,
-          `shaderLocation 必须在 0–${this.limits.maxVertexAttributes - 1} 内`,
-        );
-        assertArgument(
-          !seenLocations.has(shaderLocation),
-          `${attributeContext}.shaderLocation ${shaderLocation} 在同一管线内重复`,
-          '同一 pipeline 跨所有 vertexBuffers 的 shaderLocation 必须唯一',
-        );
-        seenLocations.add(shaderLocation);
-
-        const offset = rawAttribute.offset;
-        assertArgument(
-          typeof offset === 'number' && Number.isInteger(offset) && offset >= 0,
-          `${attributeContext}.offset 必须是非负整数，收到 ${String(offset)}`,
-          'offset 是相对顶点起点的字节偏移',
-        );
-        assertArgument(
-          offset % 4 === 0,
-          `${attributeContext}.offset ${offset} 未 4 字节对齐`,
-          'offset 必须是 4 的倍数（WebGPU / WebGL2 共同子集）',
-        );
-
-        const format = rawAttribute.format;
-        assertArgument(
-          typeof format === 'string' &&
-            Object.prototype.hasOwnProperty.call(VERTEX_FORMAT_BYTE_SIZES, format),
-          `${attributeContext}.format 非法：${String(format)}`,
-          `可用格式：${Object.keys(VERTEX_FORMAT_BYTE_SIZES).join(' / ')}`,
-        );
-        const formatBytes = VERTEX_FORMAT_BYTE_SIZES[format as VertexFormat];
-        assertArgument(
-          offset + formatBytes <= arrayStride,
-          `${attributeContext} 越界：offset ${offset} + 格式字节数 ${formatBytes} 超过 arrayStride ${arrayStride}`,
-          'offset + formatByteSize 不能超过 arrayStride',
-        );
-      }
-
-      normalized.push({
-        slot,
-        arrayStride,
-        stepMode,
-        attributes: (attributes as readonly VertexAttribute[]).map((attribute) => ({ ...attribute })),
-      });
-    }
-    return normalized;
-  }
-
   private getResource<K extends ResourceKind>(
     handle: number,
     kind: K,
@@ -1383,36 +905,12 @@ export class NullGraphicsDevice implements GraphicsDevice {
     sizeBytes: unknown,
     binding: number,
   ): void {
-    const offset = offsetBytes === undefined ? 0 : offsetBytes;
-    assertArgument(
-      typeof offset === 'number' && Number.isInteger(offset) && offset >= 0,
-      `binding ${binding} 的 offsetBytes 必须是非负整数，收到 ${String(offsetBytes)}`,
-      'offsetBytes 不能为负数或小数',
-    );
-    assertArgument(
-      offset <= buffer.size,
-      `binding ${binding} 的 offsetBytes ${offset} 越过 buffer.size ${buffer.size}`,
-      'offsetBytes 不能超过 Buffer 大小',
-    );
-    const remaining = buffer.size - offset;
-    const requestedSize = sizeBytes === undefined ? remaining : sizeBytes;
-    assertArgument(
-      typeof requestedSize === 'number' &&
-        Number.isInteger(requestedSize) &&
-        requestedSize >= 0,
-      `binding ${binding} 的 sizeBytes 必须是非负整数，收到 ${String(sizeBytes)}`,
-      'sizeBytes 不能为负数或小数',
-    );
-    assertArgument(
-      requestedSize > 0,
-      `binding ${binding} 的绑定长度为 0（remaining=${remaining}）`,
-      'sizeBytes 为 0 非法；省略时按 buffer.size - offsetBytes 计算，同样必须大于 0',
-    );
-    assertArgument(
-      requestedSize <= remaining,
-      `binding ${binding} 的绑定区间 [${offset}, ${offset + requestedSize}) 越过 buffer.size ${buffer.size}`,
-      'offsetBytes + sizeBytes 不能超过 buffer.size',
-    );
+    resolveBufferBindingRange({
+      bufferSize: buffer.size,
+      offsetBytes,
+      sizeBytes,
+      binding,
+    });
   }
 
   private assertLiveTarget(targetId: RenderTargetId): void {
@@ -1465,25 +963,11 @@ export class NullGraphicsDevice implements GraphicsDevice {
   }
 
   private assertSampleCountSupported(sampleCount: number, context: string): void {
-    if (sampleCount > this.caps.msaa) {
-      throw new EngineError(
-        'CAPABILITY_UNAVAILABLE',
-        `${context} 请求 ${sampleCount}x MSAA，当前设备上限为 ${this.caps.msaa}x`,
-        {
-          details: { requested: sampleCount, available: this.caps.msaa },
-          hint: '降低 sampleCount 或使用具备该能力的设备',
-        },
-      );
-    }
+    assertSampleCountCapability(this.caps, sampleCount, context);
   }
 
   private assertFloatRenderTargetSupported(context: string): void {
-    if (!this.caps.floatRenderTarget) {
-      throw new EngineError('CAPABILITY_UNAVAILABLE', `${context} 需要 RGBA16F 渲染目标`, {
-        details: { required: 'floatRenderTarget' },
-        hint: '降级为 RGBA8，或使用具备该能力的设备',
-      });
-    }
+    assertFloatRenderTargetCapability(this.caps, context);
   }
 
   private assertTargetSupported(desc: ResolvedRenderTargetDescriptor): void {

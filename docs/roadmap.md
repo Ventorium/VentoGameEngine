@@ -1,6 +1,6 @@
 # 路线图与进度
 
-> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（G2a 契约已通过第六轮独立验收；下一步 G2b WebGL2 资源与管线，先落实 drift-audit-6 的 6 项 G2b 前置 P1）**
+> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（G2b WebGL2 资源与管线已完成；下一步 G2c WebGL2 draw 与状态）**
 
 ## 优先级原则
 
@@ -72,10 +72,10 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **WebGL2 结构化 context / fake GL / Capability & Limits 探测**（G0：DOM-free `WebGL2Context`、GL 常量、`probeWebGL2Capabilities/Limits`、`tests/fixtures/webgl2-fake-context.ts`；2026-12-16）
 - [ ] **Browser Platform Adapter 最小 canvas / context 提供**（G3）
 - [ ] **真实浏览器像素测试自动化**（spike 已通过 headless Chrome WebGL2 + 生成物 GLSL，并已固化 limits/stride 证据；收编自动化并区分 CI 模拟与真机证据）
-- [ ] **G2b WebGL2 资源与管线**（buffer / texture / sampler / shader / pipeline / bind group / FBO RenderTarget / colorTexture / resize / destroy）
+- [x] **G2b WebGL2 资源与管线**（2026-12-16）：`webgl2/device.ts`（buffer / texture / sampler / shader / pipeline / BindGroupLayout / BindGroup / writeBuffer / writeTexture / destroy）、`webgl2/render-target.ts` + `webgl2/formats.ts`（FBO RenderTarget / colorTexture / resize 重建与失败回滚 / destroy）、`api/validation.ts`（Null 与 WebGL2 共用单份校验）；fake GL 单测 38 项
 - [ ] **G2c WebGL2 draw 与状态**（PassEncoder / viewport / scissor / blend / cull / depth / draw / instancing；UBO / sampler 绑定；baseVertex / firstInstance 仿真）
 - [ ] **G2d WebGL2 帧与 context**（beginFrame / submit / present / abort、context loss/restore 语义、readPixels/screenshot 范围）
-- [ ] **G2b 前置契约修订**（drift-audit-6 P1）：BindingPlan 纹理单元按 `(stage, texture, sampler)` 分配、UBO 每阶段/总量/范围与 `UNIFORM_BLOCK_DATA_SIZE` 校验、program 级绑定与 layout kind 校验；shader kind 的设备层 Capability 门控；baseVertex/firstInstance 对 `vertex_index` / `instance_index` 的语义；context loss 设备生命周期规则；anisotropy 纳入 implemented profile；`writeTexture.bytesPerRow` / `UNPACK_ROW_LENGTH` 语义
+- [x] **G2b 前置契约修订**（drift-audit-6 P1，2026-12-16）：`webgl2/binding-plan.ts`（`buildWebGL2BindingPlan` / `assertWebGL2ShaderTextureKind` / `resolveWebGL2UniformBindingRange`）、`resolveWebGL2DeviceLimits`（anisotropy implemented profile）、`api/texture-write.ts`（`resolveTextureWriteLayout`）；内置变量语义与 context loss 终态规则写入 07 §13；`tests/graphics-g2b-preconditions.test.ts` 17 项
 - [ ] **WebGL2 后端**（L0 参考实现）
 - [ ] **WebGPU 后端**（L0 起步；L1/L2 按 Capability）
 - [x] **Null 后端**（Headless；保留 Pass 遍历、句柄校验与资源统计）
@@ -96,10 +96,10 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 > **P1 进度（2026-12-16）**：`packages/graphics` 已落地后端无关 Renderer API（RenderTarget / 句柄 / PassEncoder / BindGroup / writeBuffer / writeTexture / viewport / scissor）、
 > Capability 集合与 L0–L3 Feature Level 推导、Null 后端与状态机、RenderTarget 抽象、RenderGraph（依赖排序 / 单项 Capability 降级 / clear / 降级事件默认经 `device.events`）、
 > L0 命令流 id 化（ADR-0015）、独立 TransientTargetPool；最小构建期着色器链（`bun run build:shaders`，naga 31.0.1，产物 gitignore）；
-> 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind。
-> 累计 **695** 项 TS 测试（48 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`；
+> 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind；G2b 前置 6 项契约 + WebGL2 资源与管线（buffer / texture / sampler / shader / pipeline / BindGroup / FBO RenderTarget / colorTexture / resize / destroy / context loss 终态；`api/validation.ts` 单份校验）。
+> 累计 **750** 项 TS 测试（50 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`；
 > 真实浏览器 spike：`bun tools/spikes/webgl2-smoke/run.ts`（Chrome 159 headless，WebGL2 context + 生成物 GLSL 编译链接 + clear/readPixels + limits/stride 可复现探测；`--json` 输出与清理已加固）。
-> **下一组切片**：G2b — 先落实 drift-audit-6 的 6 项 G2b 前置 P1，再实现 WebGL2 资源与管线（fake GL 单测）；之后 G2c draw/状态、G2d 帧/context、G3 Browser Platform Adapter + 真实浏览器 FBO/draw/UBO/sampler 自动化。RenderGraph inputs 校验、资源生命周期硬化、TransientTargetPool / Engine 集成仍待做。
+> **下一组切片**：G2b 已完成（2026-12-16）——G2b 前置 6 项契约 + WebGL2 资源与管线（buffer / texture / sampler / shader / pipeline / BindGroup / FBO RenderTarget / colorTexture / resize / destroy；context loss 终态）。接下来 G2c（WebGL2 draw 与状态：PassEncoder / viewport / scissor / blend / cull / depth / draw / instancing / UBO+sampler 绑定 / baseVertex-firstInstance 仿真），之后 G2d（帧与 context：beginFrame / submit / present / abort、loss/restore、readPixels 范围）与 G3 Browser Platform Adapter + 真实浏览器 FBO/draw/UBO/sampler 自动化。RenderGraph inputs 校验、资源生命周期硬化、TransientTargetPool / Engine 集成仍待做。
 
 验收：
 
@@ -248,6 +248,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **G0/G1 第五轮独立验收 / 漂移复审**（2026-12-16）：`verify-round5` 新增 16 项验收测试（真实生成 meta → loader → Null pipeline、probe/limits 边界、stride 255 / 不查询 MAX_VERTEX_ATTRIB_STRIDE、错误队列不污染、文档残留检查）；`drift-audit-5` 无 P0，平台事实核对正确，但列出 G2 开工前 P1：caps 探测与设备实现能力求交、纹理单元/UBO 绑定点 limits 与策略、firstInstance/baseVertex、loader depth/storage kind；已写入上方 P1 清单。`bun test` 655 passed / 0 failed（46 文件）。
 - [x] **P1 切片 G2a — WebGL2 契约冻结与可复现平台证据**（2026-12-16）：`g2a-contract` 落地 `intersectGraphicsCapabilities` / `WEBGL2_L0_IMPLEMENTED_CAPABILITIES` / `resolveWebGL2DeviceCapabilities`，补齐纹理单元、UBO bindings/block size/alignment、anisotropy 等 limits 与 context 方法，loader 支持 naga 四类纹理 kind；`webgl2-spike-probe` 将 limits / caps / stride 证据固化进 headless Chrome JSON（发现并记录 stride=255 对 FLOAT 返回 INVALID_OPERATION）。`bun test` 676 passed / 0 failed（47 文件）。
 - [x] **G2a 第六轮独立验收 / 漂移复审**（2026-12-16）：`verify-round6` 新增 19 项验收测试（GL 常量与真实浏览器逐项对照、caps 求交、limits/probe、anisotropy、loader 四类 kind、spike limits/stride 证据与文档）；全量 `bun test` 695 passed / 0 failed（48 文件）。`drift-audit-6` 无 P0，列出 6 项 G2b 前置 P1（BindingPlan 语义、shader kind 设备门控、baseVertex/firstInstance 内置变量语义、context loss 设备规则、anisotropy implemented profile、writeTexture row length/alignment），已写入上方下一组切片。
+- [x] **P1 切片 G2b — WebGL2 资源与管线（含 drift-audit-6 六项前置）**（2026-12-16）：`api/validation.ts` 收敛 Null 与 WebGL2 共用的描述校验；`webgl2/binding-plan.ts` 落实 BindingPlan / 纹理 kind 设备门控 / UBO 范围对齐，`resolveWebGL2DeviceLimits` 把 anisotropy 纳入 implemented profile，`resolveTextureWriteLayout` 统一 `bytesPerRow` / `UNPACK_ROW_LENGTH` 语义，07 §13 补内置变量语义与 context loss 终态规则；`webgl2/device.ts` + `webgl2/render-target.ts` + `webgl2/formats.ts` 实现 `WebGL2GraphicsDevice`（资源 / 管线 / BindGroup / FBO RenderTarget / colorTexture / resize 失败回滚 / destroy / context loss 终态；帧接口如实报 `CAPABILITY_UNAVAILABLE` 留给 G2c/G2d）；fake GL 单测 38 项（含失败清理无 GL 对象泄漏）。全量 `bun test` 750 passed / 0 failed（50 文件）。
 - [x] **P0 切片 A — Schema 基础层**（[ADR-0014](adr/0014-schema-foundation.md)）：`specs/` 8 份 Schema、手写 JSON Schema 子集校验器（不支持关键字即报错）、规范化 JSON 序列化器 + 手写严格解析器（重复 key / 行列号）、UID 注册表、Schema → TS 类型生成（`bun run gen:schema-types` / `check:schema-types`）
 - [x] **P0 切片 B — Platform Services 接口层**：`packages/platform-services` 14 个类型文件，运行时导出仅常量表 + 2 个纯类型守卫；广告四态、Capability 如实表达缺失、无任何渠道名与实现
 

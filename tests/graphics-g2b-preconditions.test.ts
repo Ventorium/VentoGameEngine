@@ -614,7 +614,8 @@ describe('G2b 前置 — 文档契约（07 §13）', () => {
     expect(doc).toContain('WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE');
     expect(doc).toContain('resolveTextureWriteLayout');
     expect(doc).toContain('UNPACK_ROW_LENGTH');
-    // 既有断言不能被破坏
-    expect(doc).toContain('**WebGL2 / WebGPU 后端尚未实现**');
+    // G2b 落地后状态句同步为"资源与管线已落地；draw / 帧与 WebGPU 尚未实现"
+    expect(doc).toContain('WebGL2 后端的资源与管线（G2b）已落地');
+    expect(doc).toContain('WebGL2 draw / 帧与 WebGPU 后端尚未实现');
   });
 });

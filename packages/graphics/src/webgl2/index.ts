@@ -33,3 +33,8 @@ export type {
   WebGL2BindingPlan,
   WebGL2BindingPlanInput,
 } from './binding-plan';
+
+export { WebGL2GraphicsDevice } from './device';
+export type { WebGL2GraphicsDeviceOptions } from './device';
+export { WebGL2RenderTarget } from './render-target';
+export type { WebGL2RenderTargetHooks } from './render-target';
