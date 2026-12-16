@@ -73,7 +73,9 @@ import {
   TEXTURE_USAGES,
   VERTEX_FORMAT_BYTE_SIZES,
   assertFloatRenderTargetCapability,
+  assertClearColor,
   assertFiniteNumber,
+  assertIndexBufferOffset,
   assertNonNegativeInteger,
   assertPositiveInteger,
   assertSampleCountCapability,
@@ -209,6 +211,8 @@ interface NullEncoderHooks {
   validateTargetCount(count: number): void;
   validateBindGroupIndex(index: number): void;
   getBindGroupLayout(handle: BindGroupHandle): BindGroupLayoutHandle;
+  /** 校验 BindGroup 本身及其条目引用的资源仍存活（draw 时解析，ADR-0019 §7）。 */
+  validateBindGroupResources(handle: BindGroupHandle): void;
   getPipelineLayouts(handle: PipelineHandle): readonly BindGroupLayoutHandle[];
   getPipelineVertexBufferLayouts(handle: PipelineHandle): readonly PipelineVertexBufferLayout[];
   /** 读取 buffer 当前大小（draw 容量校验用）；句柄失效时报 NOT_FOUND。 */
@@ -636,6 +640,11 @@ export class NullGraphicsDevice implements GraphicsDevice {
     return this.screenTarget;
   }
 
+  ownsRenderTarget(target: RenderTarget): boolean {
+    if (target === null || typeof target !== 'object') return false;
+    return this.targets.get(target.id) === target && !target.destroyed;
+  }
+
   // ── 帧 ─────────────────────────────────────────────
 
   beginFrame(): FrameEncoder {
@@ -658,6 +667,7 @@ export class NullGraphicsDevice implements GraphicsDevice {
       validateTargetCount: (count) => this.assertTargetCount(count),
       validateBindGroupIndex: (index) => this.assertBindGroupIndex(index),
       getBindGroupLayout: (handle) => this.getResource(handle, 'bind-group').layout,
+      validateBindGroupResources: (handle) => this.validateBindGroupResources(handle),
       getPipelineLayouts: (handle) => this.getResource(handle, 'pipeline').bindGroupLayouts,
       getPipelineVertexBufferLayouts: (handle) =>
         this.getResource(handle, 'pipeline').vertexBuffers,
@@ -781,6 +791,20 @@ export class NullGraphicsDevice implements GraphicsDevice {
 
   private assertResourceKind(handle: number, kind: ResourceKind): void {
     this.getResource(handle, kind);
+  }
+
+  /** draw 时校验 BindGroup 本身与条目资源存活（与 WebGL2 的 draw 时解析语义对齐）。 */
+  private validateBindGroupResources(handle: BindGroupHandle): void {
+    const group = this.getResource(handle, 'bind-group');
+    for (const entry of group.entries.values()) {
+      if ('buffer' in entry) {
+        this.getResource(entry.buffer, 'buffer');
+      } else if ('texture' in entry) {
+        this.getResource(entry.texture, 'texture');
+      } else {
+        this.getResource(entry.sampler, 'sampler');
+      }
+    }
   }
 
   private assertBufferUsage(handle: BufferHandle, required: BufferUsage, context: string): void {
@@ -1020,12 +1044,7 @@ class NullFrameEncoder implements FrameEncoder {
     }
     this.hooks.validateTargetCount(desc.targets.length);
     if (desc.clearColor !== undefined) {
-      assertArgument(
-        desc.clearColor.length === 4 &&
-          desc.clearColor.every((value) => typeof value === 'number' && Number.isFinite(value)),
-        'clearColor 必须是 4 个有限数字',
-        '格式：[r, g, b, a]',
-      );
+      assertClearColor(desc.clearColor);
     }
     if (desc.clearDepth !== undefined) {
       assertArgument(
@@ -1122,7 +1141,10 @@ class NullPassEncoder implements PassEncoder {
   private pipeline: PipelineHandle | null = null;
   private pipelineLayouts: readonly BindGroupLayoutHandle[] = [];
   private pipelineVertexBuffers: readonly PipelineVertexBufferLayout[] = [];
-  private readonly boundBindGroups = new Map<number, BindGroupLayoutHandle>();
+  private readonly boundBindGroups = new Map<
+    number,
+    { readonly handle: BindGroupHandle; readonly layout: BindGroupLayoutHandle }
+  >();
   /**
    * 本 Pass 已设置的顶点缓冲（句柄 + offset）；跨 setPipeline 保留
    * （与 WebGL / WebGPU 状态一致）。draw 时据此校验容量。
@@ -1142,7 +1164,7 @@ class NullPassEncoder implements PassEncoder {
   setPipeline(pipeline: PipelineHandle): void {
     this.assertOpen();
     const layouts = this.hooks.getPipelineLayouts(pipeline);
-    for (const [index, boundLayout] of this.boundBindGroups) {
+    for (const [index, bound] of this.boundBindGroups) {
       const expected = layouts[index];
       if (expected === undefined) {
         throw new EngineError(
@@ -1154,12 +1176,12 @@ class NullPassEncoder implements PassEncoder {
           },
         );
       }
-      if (expected !== boundLayout) {
+      if (expected !== bound.layout) {
         throw new EngineError(
           'INVALID_ARGUMENT',
-          `bind group 槽位 ${index} 的 layout #${boundLayout} 与管线声明的 layout #${expected} 不匹配`,
+          `bind group 槽位 ${index} 的 layout #${bound.layout} 与管线声明的 layout #${expected} 不匹配`,
           {
-            details: { index, bindGroupLayout: boundLayout, pipelineLayout: expected },
+            details: { index, bindGroupLayout: bound.layout, pipelineLayout: expected },
             hint: '按 pipeline.bindGroupLayouts 的顺序绑定匹配的 BindGroup',
           },
         );
@@ -1198,7 +1220,7 @@ class NullPassEncoder implements PassEncoder {
         );
       }
     }
-    this.boundBindGroups.set(index, layout);
+    this.boundBindGroups.set(index, { handle: bindGroup, layout });
   }
 
   setViewport(x: number, y: number, width: number, height: number): void {
@@ -1250,7 +1272,7 @@ class NullPassEncoder implements PassEncoder {
       `不支持的索引格式: ${String(format)}`,
       `可用值：${INDEX_FORMATS.join(' / ')}`,
     );
-    assertNonNegativeInteger(offsetBytes, 'offsetBytes');
+    assertIndexBufferOffset(format, offsetBytes);
     this.indexBuffer = { handle: buffer, format, offsetBytes };
   }
 
@@ -1286,6 +1308,8 @@ class NullPassEncoder implements PassEncoder {
         );
       }
     });
+    // 与 ADR-0019 §5 / WebGL2 一致：零计数完成校验但不发绘制调用、不计绘制统计。
+    if (vertexCount === 0 || instanceCount === 0) return;
     this.counters.drawCalls += 1;
     this.counters.instances += instanceCount;
     this.counters.vertices += vertexCount * instanceCount;
@@ -1341,6 +1365,7 @@ class NullPassEncoder implements PassEncoder {
         );
       }
     });
+    if (indexCount === 0 || instanceCount === 0) return;
     this.counters.drawCalls += 1;
     this.counters.instances += instanceCount;
     // 索引绘制无法在不解引用索引缓冲的情况下知道实际顶点数，这里按索引数估算。
@@ -1390,6 +1415,10 @@ class NullPassEncoder implements PassEncoder {
           hint: '管线的每个 vertexBuffers.slot 都必须先用 setVertexBuffer 设置',
         },
       );
+    }
+    // BindGroup 是纯描述（ADR-0019 §7）：draw 时校验其本身与引用资源仍存活。
+    for (const bound of this.boundBindGroups.values()) {
+      this.hooks.validateBindGroupResources(bound.handle);
     }
   }
 

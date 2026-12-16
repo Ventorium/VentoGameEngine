@@ -160,11 +160,16 @@ export interface RenderPass {
 降级必须上报 `GRAPHICS_FEATURE_DEGRADED`，事件含 `missingCapabilities`（主 Pass 未满足的 `featureLevel:N` / 能力 key / `key>=N` / `key:value`）。
 未显式传入 `events` 时，RenderGraph 把事件发到 `device.events`。
 
-> 实现状态（2026-12-15）：已落地 RenderTarget 接口 / 描述符 / 显存估算 / Null 实现 / `destroyed` 存活查询 / `colorTexture` 颜色纹理出口，RenderGraph 的依赖拓扑排序、disabled 跳过、
-> 单项 Capability 降级链、clear 透传、无显式 events 时发到 `device.events`，独立 `TransientTargetPool`，以及 Null 状态机补齐。
+**校验时机（2026-12-16）**：`addPass()` 拒绝同一 Pass 的 `target` 与 `inputs` 引用同一个 `RenderTarget`（含 fallback 链，`INVALID_ARGUMENT`），
+避免同一 Pass 内读写同一目标；`compile(device)` 对计划实际执行的 Pass（已跳过 disabled、已选定 fallback）校验全部 target / input
+属于当前设备且未销毁（`NOT_FOUND`，通过 `GraphicsDevice.ownsRenderTarget` 与 `RenderTarget.destroyed`），因此 `execute()` 在 `beginFrame()`
+之前就会因失效目标失败，不产生 `framesStarted` / `framesAborted`。disabled Pass 与未选中的 fallback 不参与归属 / 存活校验。
+
+> 实现状态（2026-12-16）：已落地 RenderTarget 接口 / 描述符 / 显存估算 / Null 实现 / `destroyed` 存活查询 / `colorTexture` 颜色纹理出口，RenderGraph 的依赖拓扑排序、disabled 跳过、
+> 单项 Capability 降级链、clear 透传、无显式 events 时发到 `device.events`、target/input 重叠与归属/存活校验，独立 `TransientTargetPool`，以及 Null 状态机补齐。
 > 命令流目标已改用 `RenderTargetId`（[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)），RenderTargetId / 资源句柄进程内全局唯一。
 > `TransientTargetPool` 已直接读取 `RenderTarget.destroyed`（不再使用 estimatedBytes 鸭子类型）。
-> **尚未完成**：TransientTargetPool 与 RenderGraph / 设备帧的集成、RenderGraph 与 Engine 主循环集成。
+> Engine 已提供可选 `EngineRenderer` 渲染回调，调用方可注入 `RenderGraph.execute(device)`；**尚未完成**：TransientTargetPool 与 RenderGraph / 设备帧的自动集成。
 
 RenderGraph 的职责：
 

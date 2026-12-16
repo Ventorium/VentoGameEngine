@@ -9,18 +9,25 @@
 import { EngineError } from '@ventogame/core';
 
 import {
+  BACK,
   CLAMP_TO_EDGE,
   DEPTH24_STENCIL8,
   DEPTH_ATTACHMENT,
   DEPTH_COMPONENT16,
   DEPTH_COMPONENT24,
   DEPTH_STENCIL_ATTACHMENT,
+  FLOAT,
+  FRONT,
   HALF_FLOAT,
+  LINES,
   LINEAR,
   LINEAR_MIPMAP_LINEAR,
   MIRRORED_REPEAT,
   NEAREST,
   NEAREST_MIPMAP_NEAREST,
+  ONE,
+  ONE_MINUS_SRC_ALPHA,
+  POINTS,
   RED,
   RG,
   RG8,
@@ -29,8 +36,20 @@ import {
   RGBA16F,
   RGBA8,
   REPEAT,
+  SRC_ALPHA,
+  TRIANGLES,
+  TRIANGLE_STRIP,
   UNSIGNED_BYTE,
+  UNSIGNED_INT,
+  UNSIGNED_SHORT,
 } from './constants';
+import type {
+  BlendMode,
+  CullMode,
+  IndexFormat,
+  PrimitiveTopology,
+  VertexFormat,
+} from '../api/resources';
 import type { DepthFormat, FilterMode, PixelFormat, WrapMode } from '../api/render-target';
 import { asByteView } from '../api/texture-write';
 
@@ -147,4 +166,106 @@ export function wrapToGL(wrap: WrapMode): number {
 export function mipLevelCount(width: number, height: number, mipmaps: boolean): number {
   if (!mipmaps) return 1;
   return Math.floor(Math.log2(Math.max(width, height))) + 1;
+}
+
+// ── G2c 绘制状态映射（ADR-0019 §3 / §4 / §5） ──────────────
+
+/** 图元拓扑 → GL draw mode。 */
+export function primitiveTopologyToGL(topology: PrimitiveTopology): number {
+  switch (topology) {
+    case 'triangle-list':
+      return TRIANGLES;
+    case 'triangle-strip':
+      return TRIANGLE_STRIP;
+    case 'line-list':
+      return LINES;
+    case 'point-list':
+      return POINTS;
+  }
+}
+
+/** 索引格式 → `drawElements*` 的 type。 */
+export function indexFormatToGLType(format: IndexFormat): number {
+  return format === 'uint16' ? UNSIGNED_SHORT : UNSIGNED_INT;
+}
+
+/** 索引格式字节大小（uint16 → 2，uint32 → 4）。 */
+export function indexFormatByteSize(format: IndexFormat): number {
+  return format === 'uint16' ? 2 : 4;
+}
+
+/**
+ * 预定义混合模式 → GL 状态（ADR-0019 §3）。
+ *
+ * `enabled === false` 表示关闭 `BLEND`；开启时统一 `blendEquation(FUNC_ADD)` 并使用返回的
+ * `blendFuncSeparate` 四元组。
+ */
+export interface GLBlendState {
+  readonly enabled: boolean;
+  readonly srcRGB: number;
+  readonly dstRGB: number;
+  readonly srcAlpha: number;
+  readonly dstAlpha: number;
+}
+
+export function blendModeToGL(mode: BlendMode): GLBlendState {
+  switch (mode) {
+    case 'none':
+      return { enabled: false, srcRGB: ONE, dstRGB: ONE, srcAlpha: ONE, dstAlpha: ONE };
+    case 'alpha':
+      return {
+        enabled: true,
+        srcRGB: SRC_ALPHA,
+        dstRGB: ONE_MINUS_SRC_ALPHA,
+        srcAlpha: ONE,
+        dstAlpha: ONE_MINUS_SRC_ALPHA,
+      };
+    case 'additive':
+      return {
+        enabled: true,
+        srcRGB: SRC_ALPHA,
+        dstRGB: ONE,
+        srcAlpha: ONE,
+        dstAlpha: ONE,
+      };
+  }
+}
+
+/** 面剔除模式 → GL 状态；`null` 表示关闭 `CULL_FACE`。 */
+export function cullModeToGL(mode: CullMode): { readonly face: number | null } {
+  switch (mode) {
+    case 'none':
+      return { face: null };
+    case 'front':
+      return { face: FRONT };
+    case 'back':
+      return { face: BACK };
+  }
+}
+
+/** 顶点属性格式的 GL 通道描述（ADR-0019 §4）。 */
+export interface GLVertexFormat {
+  /** true → `vertexAttribIPointer`（整数属性）；false → `vertexAttribPointer`（浮点，normalized=false）。 */
+  readonly integer: boolean;
+  readonly size: number;
+  readonly type: number;
+}
+
+export function vertexFormatToGL(format: VertexFormat): GLVertexFormat {
+  switch (format) {
+    case 'float32':
+      return { integer: false, size: 1, type: FLOAT };
+    case 'float32x2':
+      return { integer: false, size: 2, type: FLOAT };
+    case 'float32x3':
+      return { integer: false, size: 3, type: FLOAT };
+    case 'float32x4':
+      return { integer: false, size: 4, type: FLOAT };
+    case 'uint8x4':
+      return { integer: true, size: 4, type: UNSIGNED_BYTE };
+    case 'uint16x2':
+      return { integer: true, size: 2, type: UNSIGNED_SHORT };
+    case 'uint16x4':
+      return { integer: true, size: 4, type: UNSIGNED_SHORT };
+  }
 }

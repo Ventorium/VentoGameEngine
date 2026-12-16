@@ -11,6 +11,7 @@ import { EngineError, EventBus } from '../packages/core/src/index';
 import {
   NullGraphicsDevice,
   RenderGraph,
+  type FrameEncoder,
   type GraphicsCapabilities,
   type GraphicsDegradedEvent,
   type GraphicsEvents,
@@ -367,14 +368,85 @@ describe('RenderGraph — 异常处理', () => {
     });
   });
 
-  test('beginPass 抛错时同样 abort，不提交半帧，下一帧正常', () => {
+  test('compile 前移校验：已销毁 target 在 beginFrame 前报 NOT_FOUND，不开启帧', () => {
     const device = new NullGraphicsDevice();
     const screen = device.getScreenRenderTarget();
     const deadTarget = offscreen(device);
     const graph = new RenderGraph().addPass(renderPass('dead', deadTarget, [], () => {}));
     deadTarget.destroy();
 
+    const error = expectEngineError(() => graph.compile(device), 'NOT_FOUND');
+    expect(error.message).toContain('dead');
+    expect(device.getStats().framesStarted).toBe(0);
+
     expectEngineError(() => graph.execute(device), 'NOT_FOUND');
+    expect(device.getStats()).toMatchObject({
+      framesStarted: 0,
+      framesSubmitted: 0,
+      framesPresented: 0,
+      framesAborted: 0,
+    });
+
+    const good = new RenderGraph().addPass(renderPass('ok', screen, [], () => {}));
+    expect(good.execute(device).executed).toEqual(['ok']);
+    expect(device.getStats()).toMatchObject({
+      framesStarted: 1,
+      framesSubmitted: 1,
+      framesPresented: 1,
+      framesAborted: 0,
+    });
+  });
+
+  test('beginPass 抛错时同样 abort，不提交半帧，下一帧正常', () => {
+    class BeginPassFailingDevice extends NullGraphicsDevice {
+      failNextBeginPass = true;
+      private wrapperEncoder: FrameEncoder | null = null;
+      private innerEncoder: FrameEncoder | null = null;
+
+      override beginFrame(): FrameEncoder {
+        const inner = super.beginFrame();
+        const wrapper: FrameEncoder = {
+          beginPass: (desc) => {
+            if (this.failNextBeginPass) {
+              this.failNextBeginPass = false;
+              throw new EngineError('NOT_FOUND', 'beginPass 失败（测试注入）', {
+                hint: '下一帧恢复正常',
+              });
+            }
+            return inner.beginPass(desc);
+          },
+          endPass: () => {
+            inner.endPass();
+          },
+        };
+        this.innerEncoder = inner;
+        this.wrapperEncoder = wrapper;
+        return wrapper;
+      }
+
+      override submit(encoder: FrameEncoder): void {
+        const inner =
+          encoder === this.wrapperEncoder && this.innerEncoder !== null
+            ? this.innerEncoder
+            : encoder;
+        super.submit(inner);
+      }
+
+      override abortFrame(encoder: FrameEncoder): void {
+        const inner =
+          encoder === this.wrapperEncoder && this.innerEncoder !== null
+            ? this.innerEncoder
+            : encoder;
+        super.abortFrame(inner);
+      }
+    }
+
+    const device = new BeginPassFailingDevice();
+    const screen = device.getScreenRenderTarget();
+    const graph = new RenderGraph().addPass(renderPass('ok', screen, [], () => {}));
+
+    const error = expectEngineError(() => graph.execute(device), 'NOT_FOUND');
+    expect(error.message).toContain('beginPass');
     expect(device.getStats()).toMatchObject({
       framesStarted: 1,
       framesSubmitted: 0,
@@ -382,8 +454,7 @@ describe('RenderGraph — 异常处理', () => {
       framesAborted: 1,
     });
 
-    const good = new RenderGraph().addPass(renderPass('ok', screen, [], () => {}));
-    expect(good.execute(device).executed).toEqual(['ok']);
+    expect(graph.execute(device).executed).toEqual(['ok']);
     expect(device.getStats()).toMatchObject({
       framesStarted: 2,
       framesSubmitted: 1,

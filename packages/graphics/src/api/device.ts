@@ -119,6 +119,14 @@ export interface GraphicsDevice {
   createRenderTarget(desc: RenderTargetDescriptor): RenderTarget;
   /** 全局唯一的屏幕 RenderTarget，由设备初始化时创建并缓存。 */
   getScreenRenderTarget(): RenderTarget;
+  /**
+   * 该目标是否由当前设备创建且尚未销毁。
+   *
+   * 用于在命令流之外（例如 RenderGraph 编排阶段）做归属 / 存活校验；
+   * 命令流内的归属校验仍由 `beginPass` 按 `RenderTargetId` 执行。
+   * 销毁后的目标、其他设备创建的目标与伪造对象一律返回 `false`。
+   */
+  ownsRenderTarget(target: RenderTarget): boolean;
 
   // ── 帧（ADR-0017：标准循环 beginFrame → submit → present → beginFrame） ──
   /**
@@ -174,7 +182,7 @@ export interface PassEncoder {
    * 非负整数（WebGPU / WebGL2 共同子集）。draw 时会按管线顶点布局校验容量。
    */
   setVertexBuffer(slot: number, buffer: BufferHandle, offsetBytes?: number): void;
-  /** Buffer 的 usage 必须包含 `'index'`。 */
+  /** Buffer 的 usage 必须包含 `'index'`；`offsetBytes` 必须是非负整数且按索引类型字节数对齐（uint16 → 2，uint32 → 4）。 */
   setIndexBuffer(buffer: BufferHandle, format: IndexFormat, offsetBytes?: number): void;
   /** 视口矩形；x / y / width / height 为有限数字，width / height > 0。 */
   setViewport(x: number, y: number, width: number, height: number): void;
@@ -184,8 +192,8 @@ export interface PassEncoder {
    * 管线声明的 bind group 槽位必须全部已绑定；若管线声明了 vertexBuffers，
    * 其全部 slot 也必须已 setVertexBuffer。否则 `INVALID_STATE`。
    *
-   * 内置变量语义（L0 契约，见 07 §13）：shader 的 `vertex_index` 为
-   * `firstVertex + i`、`instance_index` 为 `firstInstance + j`。
+   * 内置变量语义（L0 契约，见 07 §13）：非索引绘制时 `vertex_index = firstVertex + i`；
+   * `instance_index` 是本次绘制的 0 起始实例序号（**不含** `firstInstance`）。
    */
   draw(
     vertexCount: number,

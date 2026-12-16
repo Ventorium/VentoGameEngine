@@ -1,5 +1,11 @@
 export { Engine } from './engine';
-export type { EngineEvents, EngineOptions, EngineState } from './engine';
+export type {
+  EngineEvents,
+  EngineOptions,
+  EngineRenderContext,
+  EngineRenderer,
+  EngineState,
+} from './engine';
 
 export { GameLoop } from './loop';
 export type { FrameStats, GameLoopOptions } from './loop';

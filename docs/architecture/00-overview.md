@@ -191,7 +191,7 @@ ventogame/
 └── README.md
 ```
 
-> 结构说明：`tools/mcp/` 与 `packages/graphics/webgpu` 是目标结构，当前尚未实现；`packages/graphics/webgl2` 已有 DOM-free context 边界 / 能力探测（尚无 WebGL2 后端）。MCP Server 已移出第一阶段（见 [roadmap.md](../roadmap.md)）。
+> 结构说明：`tools/mcp/` 与 `packages/graphics/webgpu` 是目标结构，当前尚未实现；`packages/graphics/webgl2` 已落地 L0 资源与管线（G2b）以及 draw / 帧状态机（G2c）。MCP Server 已移出第一阶段（见 [roadmap.md](../roadmap.md)）。
 
 > 相比原始方案的调整：新增 `packages/text/`（小游戏无 DOM，文本渲染必须自建）；`packages/wasm/` 内每个模块同时包含 Rust crate 与 TS 包装；新增 `packages/graphics/{webgpu,webgl2,null}` 多后端；新增 `packages/platform-services/` 平台服务层。
 
@@ -212,6 +212,7 @@ Platform.requestFrame(cb)          ← 平台调度抽象，业务代码不得�
 - 逻辑固定步进、渲染可变步进，两者解耦。
 - 支持暂停 / 恢复 / 单步（`game.step`）/ 后台生命周期。
 - 回合制等待玩家输入时，Scheduler 可降低非必要更新频率（见 [06](06-agent-api.md) 的运行态控制）。
+- 当前实现（2026-12-16）：`Engine.tick` 按 `loop.tick`（固定步进 + `frame` 阶段 Scheduler 任务）→ 可选 `EngineRenderer.render(context)`（`context` 含 `frame` / `timeMs` / `deltaMs` / `platform`）→ `frame` 事件执行；`Engine` 不依赖 `@ventogame/graphics`，`RenderGraph.execute(device)` 等渲染实现由调用方注入。`VariableUpdate` 与 `Dirty 驱动更新` 尚未独立建模。
 
 ## 7. 相关文档
 

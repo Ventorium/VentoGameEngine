@@ -26,6 +26,8 @@ import {
   NullGraphicsDevice,
   RenderGraph,
   TransientTargetPool,
+  type FrameEncoder,
+  type PassDesc,
   type PassEncoder,
   type PipelineHandle,
   type RenderPass,
@@ -520,9 +522,49 @@ describe('第三轮验收 — RenderTarget.destroyed 与 TransientTargetPool 联
 
 describe('第三轮验收 — RenderGraph 半帧异常路径', () => {
   test('首个 Pass 已执行但后续 beginPass 抛错：abort 不提交半帧、统计不落账，下一帧正常', () => {
-    const device = new NullGraphicsDevice();
+    // RenderGraph 的归属 / 存活校验已前移到 compile；这里注入第二个 beginPass 失败，
+    // 专门覆盖「Pass 已执行后 beginPass 抛错 → abortFrame」的异常路径（ADR-0017）。
+    class SecondBeginPassFailingDevice extends NullGraphicsDevice {
+      private inner: FrameEncoder | null = null;
+      private wrapper: FrameEncoder | null = null;
+      private passCalls = 0;
+
+      override beginFrame(): FrameEncoder {
+        const inner = super.beginFrame();
+        this.inner = inner;
+        this.passCalls = 0;
+        const wrapper: FrameEncoder = {
+          beginPass: (desc: PassDesc): PassEncoder => {
+            this.passCalls += 1;
+            if (this.passCalls === 2) {
+              throw new EngineError('INVALID_STATE', 'injected beginPass failure', {
+                hint: '模拟第二个 Pass 的 beginPass 失败',
+              });
+            }
+            return inner.beginPass(desc);
+          },
+          endPass: () => inner.endPass(),
+        };
+        this.wrapper = wrapper;
+        return wrapper;
+      }
+
+      private unwrap(encoder: FrameEncoder): FrameEncoder {
+        return encoder === this.wrapper && this.inner !== null ? this.inner : encoder;
+      }
+
+      override submit(encoder: FrameEncoder): void {
+        super.submit(this.unwrap(encoder));
+      }
+
+      override abortFrame(encoder: FrameEncoder): void {
+        super.abortFrame(this.unwrap(encoder));
+      }
+    }
+
+    const device = new SecondBeginPassFailingDevice();
     const validTarget = device.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
-    const deadTarget = device.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
+    const secondTarget = device.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
     const vertexShader = device.createShader({
       language: 'wgsl',
       stage: 'vertex',
@@ -549,20 +591,19 @@ describe('第三轮验收 — RenderGraph 半帧异常路径', () => {
       },
     });
 
-    deadTarget.destroy();
     const graph = new RenderGraph()
       .addPass(drawingPass('first', validTarget))
       .addPass({
-        name: 'dead',
-        target: deadTarget,
+        name: 'second',
+        target: secondTarget,
         inputs: [],
         execute: () => {
-          observed.push('dead');
+          observed.push('second');
         },
       });
 
-    // 第 1 个 Pass 完整执行，但第 2 个 beginPass 因目标已销毁失败。
-    expectEngineError(() => graph.execute(device), 'NOT_FOUND');
+    // 第 1 个 Pass 完整执行，但第 2 个 beginPass 被注入失败（由 finally 结束前一个 Pass 后 abort）。
+    expectEngineError(() => graph.execute(device), 'INVALID_STATE');
     expect(observed).toEqual(['first']);
     expect(device.getStats()).toMatchObject({
       framesStarted: 1,
@@ -591,6 +632,44 @@ describe('第三轮验收 — RenderGraph 半帧异常路径', () => {
     device.destroy(vertexShader);
     device.destroy(fragmentShader);
     validTarget.destroy();
+    secondTarget.destroy();
+    device.getScreenRenderTarget().destroy();
+  });
+
+  test('compile 前移校验：失效 target / input 在 beginFrame 前报 NOT_FOUND，不开启帧', () => {
+    const device = new NullGraphicsDevice();
+    const liveTarget = device.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
+    const deadTarget = device.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
+    deadTarget.destroy();
+
+    const graph = new RenderGraph().addPass({
+      name: 'dead-target',
+      target: deadTarget,
+      inputs: [],
+      execute: () => {},
+    });
+    expectEngineError(() => graph.execute(device), 'NOT_FOUND');
+    expect(device.getStats()).toMatchObject({
+      framesStarted: 0,
+      framesSubmitted: 0,
+      framesPresented: 0,
+      framesAborted: 0,
+    });
+
+    const ok = new RenderGraph().addPass({
+      name: 'ok',
+      target: liveTarget,
+      inputs: [],
+      execute: () => {},
+    });
+    expect(ok.execute(device).executed).toEqual(['ok']);
+    expect(device.getStats()).toMatchObject({
+      framesStarted: 1,
+      framesSubmitted: 1,
+      framesPresented: 1,
+    });
+
+    liveTarget.destroy();
     device.getScreenRenderTarget().destroy();
   });
 });

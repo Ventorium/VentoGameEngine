@@ -437,9 +437,48 @@ function validatePassShape(pass: RenderPass): MutableCapabilityRequirements {
   );
   for (const input of pass.inputs) {
     assertRenderTarget(input, `${context} 的 input`);
+    assertArgument(
+      !seen.has(input.id),
+      `${context} 的 targets 与 inputs 引用了同一个 RenderTarget #${input.id}`,
+      `目标 #${input.id} 既被本 Pass 写入又被本 Pass 采样；请拆分为两个 Pass（先写入、后采样），或改为正确的输入目标`,
+    );
   }
 
   return readRequirements(pass, context);
+}
+
+/**
+ * 校验 Pass 实际引用的 RenderTarget 属于当前设备且仍存活（ADR-0017）。
+ *
+ * 与设备 `beginPass` 的归属 / 存活校验保持同一个错误码 `NOT_FOUND`，但把失败
+ * 前移到 `compile`（因此 `execute` 在 `beginFrame` 之前就会失败，不会开启帧）。
+ */
+function assertTargetUsable(
+  device: GraphicsDevice,
+  target: RenderTarget,
+  passName: string,
+  role: 'target' | 'input',
+): void {
+  if (target.destroyed === true) {
+    throw new EngineError(
+      'NOT_FOUND',
+      `Pass "${passName}" 的 ${role} RenderTarget #${target.id} 已销毁`,
+      {
+        details: { pass: passName, role, targetId: target.id, reason: 'destroyed' },
+        hint: '必须传入由当前 GraphicsDevice 创建且未 destroy 的 RenderTarget；为失效目标重建 RenderTarget，或禁用该 Pass',
+      },
+    );
+  }
+  if (!device.ownsRenderTarget(target)) {
+    throw new EngineError(
+      'NOT_FOUND',
+      `Pass "${passName}" 的 ${role} RenderTarget #${target.id} 不属于当前 GraphicsDevice`,
+      {
+        details: { pass: passName, role, targetId: target.id, reason: 'not-owned' },
+        hint: '必须传入由当前 GraphicsDevice 创建且未 destroy 的 RenderTarget（屏幕目标用 getScreenRenderTarget()）；不能跨设备或使用伪造对象',
+      },
+    );
+  }
 }
 
 function validatePassStructure(pass: RenderPass): void {
@@ -585,8 +624,8 @@ export class RenderGraph {
   }
 
   /**
-   * 添加 Pass。结构错误（缺 fallback、降级链不成立、requires 非法、重复名字等）
-   * 在添加时抛出，而不是等运行时才发现。
+   * 添加 Pass。结构错误（缺 fallback、降级链不成立、requires 非法、重复名字、
+   * target 与 input 引用同一 RenderTarget 等）在添加时抛出，而不是等运行时才发现。
    */
   addPass(pass: RenderPass): this {
     validatePassStructure(pass);
@@ -601,7 +640,11 @@ export class RenderGraph {
 
   /**
    * 按当前设备能力编译执行计划：跳过 disabled Pass、选择降级实现、拓扑排序。
-   * 纯函数语义，不改设备状态，供工具与调试读取；不产生事件。
+   * 纯计划语义，不改设备状态，供工具与调试读取；不产生事件。
+   *
+   * 对计划实际执行的 Pass（selected）校验 target / inputs 的归属与存活：
+   * 已销毁、其他设备创建或伪造的 RenderTarget 报 `NOT_FOUND`（与设备
+   * `beginPass` 一致）。被 disabled 跳过的 Pass 不参与校验。
    */
   compile(device: GraphicsDevice): RenderGraphPlan {
     const nodes: PlanNode[] = [];
@@ -652,6 +695,15 @@ export class RenderGraph {
         continue;
       }
 
+      // 只校验实际计划执行的 Pass（已跳过 disabled、已选择 fallback）：
+      // 失效 / 跨设备 / 伪造的 target 与 input 在执行前即报 NOT_FOUND。
+      for (const target of targetList(selected.target)) {
+        assertTargetUsable(device, target, selected.name, 'target');
+      }
+      for (const input of selected.inputs) {
+        assertTargetUsable(device, input, selected.name, 'input');
+      }
+
       const degraded = selected !== pass;
       if (degraded) {
         degradations.push({
@@ -684,10 +736,11 @@ export class RenderGraph {
    * 执行一帧：编译计划 → 上报降级 → beginFrame → 逐 Pass → submit → present。
    * 降级事件按相同签名去重（同一次签名只上报一次，避免每帧刷事件）。
    *
-   * 失败路径（ADR-0017）：Pass / beginPass 抛错时 finally 结束当前 Pass，
-   * catch 里不 submit 半帧，而是 `device.abortFrame(encoder)` 丢弃未提交帧，
-   * 然后继续抛出原错误。已提交后的失败（例如 present 失败）不 abort，
-   * 按原错误传播。
+   * 失败路径（ADR-0017）：compile 先于 beginFrame 校验 target / inputs 归属与存活，
+   * 失效目标在任何帧开始前失败（不产生 framesStarted / framesAborted）。帧开始后
+   * Pass / beginPass 抛错时 finally 结束当前 Pass，catch 里不 submit 半帧，而是
+   * `device.abortFrame(encoder)` 丢弃未提交帧，然后继续抛出原错误。已提交后的失败
+   * （例如 present 失败）不 abort，按原错误传播。
    *
    * 事件总线：显式传入 `options.events` 时只发到该总线；否则发到
    * `device.events`。`RenderGraph` 本身不持有默认丢弃总线。
@@ -719,6 +772,7 @@ export class RenderGraph {
             : { clearStencil: planned.pass.clearStencil }),
         };
         const passEncoder = encoder.beginPass(passDesc);
+        let passFailed = false;
         try {
           planned.pass.execute({
             device,
@@ -728,8 +782,17 @@ export class RenderGraph {
             target: planned.pass.target,
             inputs: planned.pass.inputs,
           });
+        } catch (error) {
+          passFailed = true;
+          throw error;
         } finally {
-          encoder.endPass();
+          try {
+            encoder.endPass();
+          } catch (endPassError) {
+            // Pass 执行已抛错时必须保留原始错误（ADR-0017：收尾后继续抛出原错误）；
+            // 只有 Pass 本身成功时，endPass 的错误才成为本帧错误。
+            if (!passFailed) throw endPassError;
+          }
         }
       }
       device.submit(encoder);

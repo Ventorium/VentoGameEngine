@@ -1,8 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.15.0 ｜ 更新日期：2026-12-16
+> 文档版本：0.16.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（G2a 契约已通过第六轮验收；下一步 G2b WebGL2 资源与管线，先落实 6 项 G2b 前置 P1）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1 进行中（G2c WebGL2 draw 与状态、RenderGraph inputs 校验、Engine 渲染回调已完成；下一步 G2d WebGL2 剩余项 / G3 Browser Platform Adapter）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -52,6 +52,7 @@
 | [0016](adr/0016-shader-stage-variants.md) | **Shaders 阶段化：每阶段一个 ShaderHandle，GLSL 变体携带 binding meta** | 已生效（2026-12-15） |
 | [0017](adr/0017-frame-lifecycle-and-target-liveness.md) | **帧生命周期：beginFrame / submit / present / abortFrame；RenderTarget 存活查询** | 已生效（2026-12-15） |
 | [0018](adr/0018-rendertarget-color-texture-export.md) | **RenderTarget 颜色纹理出口：跨 Pass 采样与所有权契约** | 已生效（2026-12-15） |
+| [0019](adr/0019-renderer-l0-draw-contract.md) | **Renderer API L0 绘制语义契约：视口坐标、固定状态、顶点输入与绑定解析** | 已生效（2026-12-16） |
 
 ## 文档状态标记
 
@@ -95,7 +96,8 @@ docs/
 │   ├── 0015-rendergraph-serialization-boundary.md
 │   ├── 0016-shader-stage-variants.md
 │   ├── 0017-frame-lifecycle-and-target-liveness.md
-│   └── 0018-rendertarget-color-texture-export.md
+│   ├── 0018-rendertarget-color-texture-export.md
+│   └── 0019-renderer-l0-draw-contract.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

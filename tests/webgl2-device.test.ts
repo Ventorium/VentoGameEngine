@@ -179,18 +179,37 @@ describe('WebGL2GraphicsDevice — 构造与设备元数据', () => {
     expectEngineError(() => new WebGL2GraphicsDevice(gl), 'INVALID_ARGUMENT');
   });
 
-  test('帧接口（G2c/G2d）如实抛 CAPABILITY_UNAVAILABLE，不伪造实现', () => {
-    const { device } = makeDevice();
-    expectEngineError(() => device.beginFrame(), 'CAPABILITY_UNAVAILABLE');
-    const encoder: FrameEncoder = {
+  test('帧接口实现 ADR-0017 状态机（beginFrame → beginPass → endPass → submit → present）', () => {
+    const { gl, device } = makeDevice();
+    const frame = device.beginFrame();
+    const pass = frame.beginPass({ targets: [device.getScreenRenderTarget().id] });
+    expect(typeof pass.draw).toBe('function');
+    frame.endPass();
+    device.submit(frame);
+    device.present();
+
+    // 重复 present / 未 submit 时 present / 帧未结束时 beginFrame 都按 ADR-0017 报 INVALID_STATE。
+    expectEngineError(() => device.present(), 'INVALID_STATE');
+
+    const next = device.beginFrame();
+    expectEngineError(() => device.present(), 'INVALID_STATE');
+    expectEngineError(() => device.beginFrame(), 'INVALID_STATE');
+    const foreign: FrameEncoder = {
       beginPass: () => {
         throw new Error('unused');
       },
       endPass: () => {},
     };
-    expectEngineError(() => device.submit(encoder), 'CAPABILITY_UNAVAILABLE');
-    expectEngineError(() => device.present(), 'CAPABILITY_UNAVAILABLE');
-    expectEngineError(() => device.abortFrame(encoder), 'CAPABILITY_UNAVAILABLE');
+    expectEngineError(() => device.submit(foreign), 'INVALID_STATE');
+
+    device.abortFrame(next);
+    expectEngineError(() => device.submit(next), 'INVALID_STATE');
+
+    const fresh = device.beginFrame();
+    device.submit(fresh);
+    expectEngineError(() => device.beginFrame(), 'INVALID_STATE');
+    device.present();
+    expect(gl.calls.some((call) => call.method === 'bindFramebuffer')).toBe(true);
   });
 
   test('anisotropy limits 与 implemented profile 求交', () => {

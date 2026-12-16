@@ -71,6 +71,12 @@ export const PRIMITIVE_TOPOLOGIES: readonly PrimitiveTopology[] = [
 export const BLEND_MODES: readonly BlendMode[] = ['none', 'alpha', 'additive'];
 export const CULL_MODES: readonly CullMode[] = ['none', 'front', 'back'];
 export const INDEX_FORMATS: readonly IndexFormat[] = ['uint16', 'uint32'];
+
+/** 索引格式的字节大小（uint16 → 2，uint32 → 4）。 */
+export const INDEX_FORMAT_BYTE_SIZES: Readonly<Record<IndexFormat, number>> = Object.freeze({
+  uint16: 2,
+  uint32: 4,
+});
 export const SHADER_TEXTURE_BINDING_KINDS: readonly ShaderTextureBindingKind[] = [
   'sampled-texture',
   'storage-texture',
@@ -110,6 +116,42 @@ export function assertFiniteNumber(value: number, name: string): void {
     typeof value === 'number' && Number.isFinite(value),
     `${name} 必须是有限数字，收到 ${String(value)}`,
     `${name} 不能是 NaN / Infinity 或非数字`,
+  );
+}
+
+/**
+ * 校验 PassDesc.clearColor：必须是 4 个有限数字组成的有值数组。
+ *
+ * 显式检查类型与每个下标，避免非数组抛 TypeError，也避免稀疏数组被 `every` 跳过空槽后
+ * 把 undefined 送入 gl.clearColor。Null 与 WebGL2 共用本规则（ADR-0019 §2）。
+ */
+export function assertClearColor(value: unknown): void {
+  let valid = Array.isArray(value) && value.length === 4;
+  if (valid) {
+    for (let index = 0; index < 4; index += 1) {
+      const component: unknown = (value as unknown[])[index];
+      if (typeof component !== 'number' || !Number.isFinite(component)) {
+        valid = false;
+        break;
+      }
+    }
+  }
+  assertArgument(valid, 'clearColor 必须是 4 个有限数字', '格式：[r, g, b, a]');
+}
+
+/**
+ * 校验索引缓冲 offsetBytes（ADR-0019 §5）：必须是非负整数，且是索引类型字节数的整数倍。
+ *
+ * WebGL2 规范要求 `drawElements` 偏移按索引类型（uint16 → 2，uint32 → 4）对齐，否则
+ * 产生 `INVALID_OPERATION`；Null 与 WebGL2 共用本规则在 API 层提前拒绝。
+ */
+export function assertIndexBufferOffset(format: IndexFormat, offsetBytes: number): void {
+  assertNonNegativeInteger(offsetBytes, 'offsetBytes');
+  const indexSize = INDEX_FORMAT_BYTE_SIZES[format];
+  assertArgument(
+    offsetBytes % indexSize === 0,
+    `setIndexBuffer.offsetBytes ${offsetBytes} 未按索引类型 ${format}（${indexSize} 字节）对齐`,
+    `offsetBytes 必须是 ${indexSize} 的整数倍（WebGL2 对未对齐的 drawElements 偏移报 INVALID_OPERATION）`,
   );
 }
 
@@ -502,6 +544,8 @@ export interface ResolvedPipelineOptions {
   readonly primitive: PrimitiveTopology;
   readonly blend: BlendMode;
   readonly cullMode: CullMode;
+  readonly depthTest: boolean;
+  readonly depthWrite: boolean;
 }
 
 /**
@@ -544,6 +588,18 @@ export function resolvePipelineOptions(
     `不支持的 Pipeline cullMode: ${String(cullMode)}`,
     `可用值：${CULL_MODES.join(' / ')}`,
   );
+  const depthTest = desc.depthTest ?? false;
+  assertArgument(
+    typeof depthTest === 'boolean',
+    `Pipeline.depthTest 必须是 boolean，收到 ${String(depthTest)}`,
+    'depthTest 缺省为 false',
+  );
+  const depthWrite = desc.depthWrite ?? true;
+  assertArgument(
+    typeof depthWrite === 'boolean',
+    `Pipeline.depthWrite 必须是 boolean，收到 ${String(depthWrite)}`,
+    'depthWrite 缺省为 true',
+  );
   return {
     colorFormat: resolved.colorFormat,
     depthFormat: resolved.depthFormat,
@@ -551,6 +607,8 @@ export function resolvePipelineOptions(
     primitive,
     blend,
     cullMode,
+    depthTest,
+    depthWrite,
   };
 }
 

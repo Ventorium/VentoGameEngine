@@ -12,8 +12,9 @@
  * - context loss 遵循 07 §13 的终态规则：一旦丢失，所有触达 GPU 的操作抛
  *   `INVALID_STATE`，`destroy(handle)` / `RenderTarget.destroy()` 仍可清理句柄表但不调用 GL。
  *
- * 范围边界：draw / PassEncoder / 帧状态机（beginFrame / submit / present / abortFrame）
- * 属 G2c / G2d 切片，本文件暂以 `CAPABILITY_UNAVAILABLE` 明确拒绝，不伪造实现。
+ * G2c 绘制路径：帧状态机（ADR-0017）与 PassEncoder / draw / 绑定解析（ADR-0019）
+ * 由 `./pass-encoder` 实现；本类通过 `WebGL2DrawHost` 注入资源查找、目标 FBO 与
+ * 全局 VAO / depthMask 状态。
  *
  * 证据等级：fake GL 单测只证明 GL 调用映射、参数校验与资源生命周期；真实编译 / 像素结果
  * 需真实浏览器或真机验证（`tools/spikes/webgl2-smoke`）。
@@ -121,6 +122,7 @@ import type {
   GLSampler,
   GLShader,
   GLTexture,
+  GLVertexArray,
   WebGL2Context,
 } from './context';
 import {
@@ -150,6 +152,8 @@ import {
 } from './capabilities';
 import type { WebGL2ImplementedLimitsProfile, WebGL2LimitsOptions } from './capabilities';
 import { WebGL2RenderTarget } from './render-target';
+import { WebGL2FrameEncoder } from './pass-encoder';
+import type { WebGL2DrawHost, WebGL2PassTarget } from './pass-encoder';
 
 /** `WebGL2GraphicsDevice` 的构造选项。 */
 export interface WebGL2GraphicsDeviceOptions {
@@ -268,6 +272,13 @@ interface OffscreenTargetState {
   depthRenderbuffer: GLRenderbuffer | null;
 }
 
+/**
+ * 设备按 target id 登记的目标 GL 状态（`beginPass` 绑定当前 FBO 用，ADR-0019 §2）。
+ * 屏幕目标是默认帧缓冲（无原生对象）；离屏目标与 `createRenderTarget` 的 state 是同一对象，
+ * resize 成功替换字段、失败保持旧值，因此记录始终反映最新 FBO。
+ */
+type TargetGLState = { readonly isScreen: true } | OffscreenTargetState;
+
 interface FramebufferObjects {
   readonly framebuffer: GLFramebuffer;
   readonly colorTexture: GLTexture;
@@ -295,10 +306,22 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
    */
   private readonly targetTextures = new Map<number, TextureResource>();
   private readonly targets = new Map<number, WebGL2RenderTarget>();
+  private readonly targetGLStates = new Map<number, TargetGLState>();
   private readonly screenTargetId: RenderTargetId;
   private readonly screenTarget: WebGL2RenderTarget;
   /** 终态标记：一旦观察到 context 丢失就永久为 true（不原地恢复，07 §13）。 */
   private contextLost = false;
+
+  // ── G2c 帧 / 绘制状态 ──
+  private readonly drawHost: WebGL2DrawHost;
+  private pendingEncoder: WebGL2FrameEncoder | null = null;
+  /** 是否存在已 submit 但尚未 present 的帧（ADR-0017）。 */
+  private frameAwaitingPresent = false;
+  /** 设备当前 depthMask 状态（用于 clearDepth 临时打开后恢复）。 */
+  private depthMaskState = true;
+  /** 全局动态 VAO（首次 draw 创建，之后复用；ADR-0019 §4）。 */
+  private vertexArray: GLVertexArray | null = null;
+  private enabledVertexAttributes = new Set<number>();
 
   constructor(gl: WebGL2Context, options: WebGL2GraphicsDeviceOptions = {}) {
     if (gl.isContextLost()) {
@@ -361,9 +384,12 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       }),
       release: () => {
         this.targets.delete(screenId);
+        this.targetGLStates.delete(screenId);
       },
     });
     this.targets.set(screenId, this.screenTarget);
+    this.targetGLStates.set(screenId, { isScreen: true });
+    this.drawHost = this.createDrawHost();
   }
 
   // ── 资源 ─────────────────────────────────────────────
@@ -927,6 +953,7 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       colorTexture: objects.colorTexture,
       depthRenderbuffer: objects.depthRenderbuffer,
     };
+    this.targetGLStates.set(id, state);
     this.targetTextures.set(colorTextureHandle as number, {
       kind: 'texture',
       glTexture: objects.colorTexture,
@@ -969,6 +996,7 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       },
       release: () => {
         this.targets.delete(id);
+        this.targetGLStates.delete(id);
         this.targetTextures.delete(colorTextureHandle as number);
         // context 丢失终态：只清理句柄 / 元数据表，不调用 GL（07 §13）。
         if (!this.contextIsLost()) {
@@ -993,26 +1021,73 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     return this.screenTarget;
   }
 
-  // ── 帧（G2c / G2d 范围，此处如实拒绝） ───────────────
+  ownsRenderTarget(target: RenderTarget): boolean {
+    if (target === null || typeof target !== 'object') return false;
+    return this.targets.get(target.id) === target && !target.destroyed;
+  }
+
+  // ── 帧（ADR-0017 状态机；WebGL2 立即执行，submit/present 只推进状态） ──
 
   beginFrame(): FrameEncoder {
     this.assertContextAlive();
-    throw this.frameApiNotImplemented('beginFrame');
+    if (this.pendingEncoder !== null) {
+      throw new EngineError('INVALID_STATE', '上一帧尚未 submit，不能 beginFrame', {
+        hint: '先 submit 或 abortFrame 当前 FrameEncoder，再开始下一帧',
+      });
+    }
+    if (this.frameAwaitingPresent) {
+      throw new EngineError('INVALID_STATE', '上一帧已 submit 但尚未 present，不能 beginFrame', {
+        hint: '先 present() 已提交的帧，再开始下一帧（ADR-0017）',
+      });
+    }
+    const encoder = new WebGL2FrameEncoder(this.drawHost);
+    this.pendingEncoder = encoder;
+    return encoder;
   }
 
-  submit(_encoder: FrameEncoder): void {
+  submit(encoder: FrameEncoder): void {
     this.assertContextAlive();
-    throw this.frameApiNotImplemented('submit');
+    if (this.pendingEncoder === null || encoder !== this.pendingEncoder) {
+      throw new EngineError('INVALID_STATE', 'submit 的 FrameEncoder 不属于当前进行中的帧', {
+        hint: '只 submit 当前 beginFrame() 返回的 FrameEncoder',
+      });
+    }
+    this.pendingEncoder.complete();
+    this.pendingEncoder = null;
+    this.frameAwaitingPresent = true;
   }
 
   present(): void {
     this.assertContextAlive();
-    throw this.frameApiNotImplemented('present');
+    if (this.pendingEncoder !== null) {
+      throw new EngineError('INVALID_STATE', '当前帧尚未 submit，不能 present', {
+        hint: '先 submit 再 present',
+      });
+    }
+    if (!this.frameAwaitingPresent) {
+      throw new EngineError('INVALID_STATE', '没有已提交且尚未 present 的帧', {
+        hint: '每帧 submit 后只能 present 一次；下一帧请先 beginFrame()',
+      });
+    }
+    this.frameAwaitingPresent = false;
   }
 
-  abortFrame(_encoder: FrameEncoder): void {
+  abortFrame(encoder: FrameEncoder): void {
     this.assertContextAlive();
-    throw this.frameApiNotImplemented('abortFrame');
+    if (this.pendingEncoder === null) {
+      throw new EngineError('INVALID_STATE', '没有打开中的帧，不能 abortFrame', {
+        hint: this.frameAwaitingPresent
+          ? '当前帧已 submit，只能 present()；abortFrame 只丢弃尚未提交的打开帧'
+          : '先 beginFrame() 再 abortFrame()',
+      });
+    }
+    if (encoder !== this.pendingEncoder) {
+      throw new EngineError('INVALID_STATE', 'abortFrame 的 FrameEncoder 不属于当前进行中的帧', {
+        hint: '只 abortFrame 当前 beginFrame() 返回的 FrameEncoder',
+      });
+    }
+    this.pendingEncoder.discard();
+    this.pendingEncoder = null;
   }
 
   // ── 内部：context / 分配 ─────────────────────────────
@@ -1040,15 +1115,96 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     }
   }
 
-  private frameApiNotImplemented(method: string): EngineError {
-    return new EngineError(
-      'CAPABILITY_UNAVAILABLE',
-      `WebGL2 后端尚未实现帧接口 ${method}（G2b 只覆盖资源与管线，draw / 帧属 G2c / G2d 切片）`,
-      {
-        details: { method, slice: 'G2c/G2d' },
-        hint: '等待 G2c / G2d 落地；无 GPU 环境的帧 / 绘制逻辑验证请使用 Null 后端',
+  // ── 内部：G2c 绘制宿主（供 pass-encoder 调用） ───────
+
+  private createDrawHost(): WebGL2DrawHost {
+    return {
+      gl: this.gl,
+      limits: this.limits,
+      caps: this.caps,
+      assertContextAlive: () => this.assertContextAlive(),
+      resolvePassTarget: (targetId) => this.resolvePassTarget(targetId),
+      validateTargetCount: (count) => this.assertTargetCount(count),
+      getPipeline: (handle) => this.getResource(handle, 'pipeline'),
+      getBindGroup: (handle) => this.getResource(handle, 'bind-group'),
+      getBuffer: (handle) => this.getResource(handle, 'buffer'),
+      getTexture: (handle) => this.getResource(handle, 'texture'),
+      getSampler: (handle) => this.getResource(handle, 'sampler'),
+      acquireVertexArray: () => this.acquireVertexArray(),
+      syncVertexAttributes: (usedLocations) => this.syncVertexAttributes(usedLocations),
+      getDepthMask: () => this.depthMaskState,
+      setDepthMask: (flag) => {
+        this.depthMaskState = flag;
+        this.gl.depthMask(flag);
       },
+    };
+  }
+
+  /** 解析当前设备拥有的 Pass 目标；缺失 / 已销毁 / 外来目标一律 `NOT_FOUND`。 */
+  private resolvePassTarget(targetId: RenderTargetId): WebGL2PassTarget {
+    const target = this.targets.get(targetId);
+    const glState = this.targetGLStates.get(targetId);
+    if (target === undefined || glState === undefined || target.destroyed) {
+      throw new EngineError(
+        'NOT_FOUND',
+        `RenderTarget #${targetId} 不存在、已销毁或不属于当前设备`,
+        { hint: '传入由当前 GraphicsDevice 创建且未 destroy 的 RenderTargetId' },
+      );
+    }
+    return {
+      framebuffer: 'isScreen' in glState ? null : glState.framebuffer,
+      width: target.width,
+      height: target.height,
+    };
+  }
+
+  /** Pass targets 数量校验（与 Null 一致：空 / limits / caps.mrt）。 */
+  private assertTargetCount(count: number): void {
+    assertArgument(
+      count >= 1,
+      'Pass 至少需要一个 RenderTarget',
+      'PassDesc.targets 不能为空',
     );
+    assertArgument(
+      count <= this.limits.maxColorAttachments,
+      `Pass 写入 ${count} 个目标，超过 maxColorAttachments=${this.limits.maxColorAttachments}`,
+      '减少 MRT 附件或拆成多个 Pass',
+    );
+    if (count > this.caps.mrt) {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `当前设备最多支持 ${this.caps.mrt} 个 Color Attachment，请求 ${count} 个`,
+        {
+          details: { requested: count, available: this.caps.mrt },
+          hint: '降级为多个 Pass 或减少 MRT 附件',
+        },
+      );
+    }
+  }
+
+  /** 取得并绑定全局动态 VAO；首次创建失败报 `OUT_OF_MEMORY`。 */
+  private acquireVertexArray(): GLVertexArray {
+    if (this.vertexArray === null) {
+      const created = this.gl.createVertexArray();
+      if (created === null) {
+        throw new EngineError('OUT_OF_MEMORY', 'WebGL2 createVertexArray 返回 null', {
+          hint: '顶点数组对象创建失败（资源耗尽或 context 状态异常）；释放无用资源后重试或重建 context',
+        });
+      }
+      this.vertexArray = created;
+    }
+    this.gl.bindVertexArray(this.vertexArray);
+    return this.vertexArray;
+  }
+
+  /** 关闭上一管线启用而当前管线未使用的顶点属性位置（ADR-0019 §4）。 */
+  private syncVertexAttributes(usedLocations: ReadonlySet<number>): void {
+    for (const location of this.enabledVertexAttributes) {
+      if (!usedLocations.has(location)) {
+        this.gl.disableVertexAttribArray(location);
+      }
+    }
+    this.enabledVertexAttributes = new Set(usedLocations);
   }
 
   private allocate(record: ResourceRecord): number {

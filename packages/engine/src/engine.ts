@@ -25,6 +25,27 @@ import { SceneManager } from './scene-manager';
 
 export type EngineState = 'created' | 'running' | 'paused' | 'stopped';
 
+/**
+ * 渲染回调上下文。
+ *
+ * 引擎本身不依赖 `@ventogame/graphics`：渲染实现（例如调用
+ * `RenderGraph.execute(device)`）由调用方 / 游戏启动代码通过 `EngineRenderer`
+ * 注入，保持 Runtime Core 与具体图形后端的单向依赖方向。
+ */
+export interface EngineRenderContext {
+  /** 当前已推进的帧数（与 `GameLoop.frameCount` 一致）。 */
+  readonly frame: number;
+  /** 当前引擎时间（`GameLoop.elapsedMs`）。 */
+  readonly timeMs: number;
+  /** 本帧钳制后的时间增量（`GameLoop.lastDeltaMs`）。 */
+  readonly deltaMs: number;
+  readonly platform: Platform;
+}
+
+export interface EngineRenderer {
+  render(context: EngineRenderContext): void;
+}
+
 export interface EngineEvents {
   frame: { readonly frame: number; readonly timeMs: number; readonly deltaMs: number };
   stateChanged: { readonly from: EngineState; readonly to: EngineState };
@@ -40,6 +61,8 @@ export interface EngineOptions {
   readonly loop?: Omit<GameLoopOptions, 'scheduler'>;
   /** 是否订阅平台生命周期（onHide 自动暂停 / onShow 自动恢复）。默认 true。 */
   readonly autoLifecycle?: boolean;
+  /** 渲染阶段回调；在逻辑更新（含 frame 阶段 Scheduler 任务）之后、`frame` 事件之前执行。 */
+  readonly renderer?: EngineRenderer;
 }
 
 export class Engine {
@@ -52,12 +75,14 @@ export class Engine {
   readonly logger: Logger;
 
   private readonly disposables = new DisposableStore();
+  private readonly renderer: EngineRenderer | undefined;
   private stateValue: EngineState = 'created';
   private frameHandle: number | null = null;
   private resumeOnShow = false;
 
   constructor(options: EngineOptions) {
     this.platform = options.platform;
+    this.renderer = options.renderer;
     this.registry = options.registry ?? new ComponentRegistry();
     this.logger =
       options.logger ??
@@ -195,7 +220,15 @@ export class Engine {
   };
 
   private tick(timeMs: number): void {
+    // 顺序：固定步进 + frame 阶段 Scheduler 任务 → 渲染回调 → frame 事件。
+    // 渲染回调在逻辑更新之后执行；抛错按本帧失败处理（由 onFrame / step 上报）。
     this.loop.tick(timeMs);
+    this.renderer?.render({
+      frame: this.loop.frameCount,
+      timeMs: this.loop.elapsedMs,
+      deltaMs: this.loop.lastDeltaMs,
+      platform: this.platform,
+    });
     this.events.emit('frame', {
       frame: this.loop.frameCount,
       timeMs: this.loop.elapsedMs,
