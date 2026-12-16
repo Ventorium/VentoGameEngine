@@ -1,0 +1,18 @@
+{
+  "name": "@ventogame/environment-audio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 环境驱动音频：将 EnvironmentController 的环境音频计划同步到 Platform AudioPlatform 的流式播放器（按环境版本变化更新，不逐帧操作）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/environment": "workspace:*",
+    "@ventogame/platform": "workspace:*"
+  }
+}

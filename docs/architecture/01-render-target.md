@@ -219,6 +219,12 @@ export interface EnvironmentUniforms {
 - 材质通过 uniform block / 共享 uniform 引用这块参数，GPU 侧只更新一次。
 - Sky / Terrain / Water / Building / Foliage / Particle / Audio 各消费自己关心的字段。
 
+**实现状态（2026-12-16，ADR-0030）**：
+- `packages/environment`：预设规范化/确定性派生/96B 统一 `EnvironmentUniforms`（偏移 `sunDirection@0`、`sunColor@4`、`ambientColor@8`、`fogColor@12`、`fogDensity@16`、`timeOfDay@17`、`wetness@18`、`snowAmount@19`、`wind@20`，float 3 为 padding；小端编码；WGSL struct 与 naga GLSL `layout(std140)` 对齐一致）；`EnvironmentController` 过渡/环形时间/订阅只在 uniform 变化时通知；`EnvironmentTimeline` 整数分钟推进与天气/光照/氛围事件；`deriveEnvironmentAudioPlan` 6 层增益计划。
+- `packages/environment-renderer`：`EnvironmentUniformBuffer` 共享 UBO 仅在 `uniformVersion` 变化时上传一次；Sky（`environment-sky.wgsl`）、Weather 全屏程序化雨雪雾覆盖（`environment-weather.wgsl`）、Surface（Demo `environment-surface.wgsl`）通过独立串行 Pass 消费同一 UBO；天气当前为 L0 全屏程序化覆盖层，不是 GPU 实例化粒子。
+- `packages/environment-audio`：`EnvironmentAudioDirector` 按 `uniformVersion` 缓存同步到 `AudioPlatform` 流式播放器（懒创建、音量变化才更新、增益 0 停止复用、dispose 释放）；未接入真实音频资源/播放。
+- 真实浏览器验收（等级 2 仅本机 headless Chrome 159 WebGPU+WebGL2，非真机/微信）：5 预设 `day-clear/night-clear/rain/fog/snow` 两后端 `mismatchPixels:0`/`maxChannelDelta:0`（tolerance 0）；过渡/空闲 Profile 36/36，空闲 120 帧上传 0 次、每帧 3 draw、`sceneObjectIterations=0`。
+
 ## 7. 平台差异与降级
 
 RenderTarget 能力由 Capability 决定（见 [07](07-graphics-abstraction.md) §3），**降级在 RenderGraph 层表达，不在渲染器内部写分支**。

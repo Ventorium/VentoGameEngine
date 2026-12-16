@@ -1,0 +1,18 @@
+{
+  "name": "@ventogame/assets-graphics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 资源上传适配器：基于 @ventogame/graphics GraphicsDevice 的 AssetUploader（纹理/缓冲创建、上传、显式释放与资源统计）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/assets": "workspace:*",
+    "@ventogame/graphics": "workspace:*"
+  }
+}

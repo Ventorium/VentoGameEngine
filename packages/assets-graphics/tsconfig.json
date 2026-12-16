@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@ventogame/core": ["../core/src/index.ts"],
+      "@ventogame/assets": ["../assets/src/index.ts"],
+      "@ventogame/graphics": ["../graphics/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@ventogame/environment-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame P3 环境渲染包：消费 @ventogame/environment 全局 Uniform 块的全屏 Sky / Weather 着色器 helper、UBO 上传器与后端无关 Pass 渲染器",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/environment": "workspace:*",
+    "@ventogame/graphics": "workspace:*"
+  }
+}

@@ -1,24 +1,6 @@
 # 路线图与进度
 
-> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测/资源管线/设备帧与绘制/真实异步回读（G4a/G4b-1/G4b-2a/G4b-2b）、真实浏览器 WebGPU 可行性 spike 38/38、真实 WebGPU 2D Demo 26/26 与 WebGL2 双后端 golden 0 差异、mipmap 生成（真实 Chrome raw 验证）、`writeTexture` 帧内 COW（fake 21 项 + 真实 Demo 回归 26/26）、音频平台接口、异步回读 API（ADR-0025）、PC Web Demo 27/27 已完成；手机 H5/微信真机验证、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 资源管线核心与验收级集成已完成（`@ventogame/assets`、`asset-compiler`、`@ventogame/remote-assets`、本地 HTTP/文件系统 spike 49/49、编译→取包→AssetManager→30 轮场景切换与回滚/版本/预算/续传集成 15 项；生产化 GPU 上传适配器、平台持久化存储适配器、Studio/热更新后置；account/update/compliance/analytics 按 ADR-0013 推迟至 P4/P5）；下一步推进 P3 动态环境系统与剩余真机/平台适配验证）**
-
-## 优先级原则
-
-**引擎是本，商业化是末。**
-
-P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 / 环境）。商业化能力（广告、账号、支付、渠道）**只落 TypeScript 接口 + Capability 类型 + 统一错误码，不落任何实现**；`mock` 渠道、AdState、奖励风控的**实现**与 `gameplay-state` 的**主循环调用点**推迟到 P4/P5（`GameplayStateService` 接口本身属于 P0–P3 的接口层，见 ADR-0013 §1）。见 [ADR-0013](adr/0013-commercialization-interface-only.md)。
-
-理由：接口设计便宜且不可逆（被业务依赖后改动成本指数上升），实现可以随时补；反之先实现再抽象会让每个渠道长成不同形状。而主循环的商业化钩子位置取决于主循环最终形态——主循环未写就先插桩，是把未验证的假设固化进核心。
-
-## 状态标记
-
-`⬜ 未开始` ｜ `🟡 进行中` ｜ `✅ 已完成` ｜ `⏸️ 阻塞`
-
-## 里程碑
-
-### P0 — 基础架构与 AI 开发接口 ✅
-
-**目标**：AI 可以创建项目、读取项目、检查项目结构和 Schema。
+> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测/资源管线/设备帧与绘制/真实异步回读、真实 WebGPU 2D Demo 26/26 与 WebGL2 双后端 golden 0 差异、mipmap 生成、`writeTexture` 帧内 COW、真实双后端环境 Demo 36/36、音频平台接口、异步回读 API、PC Web Demo 27/27 已完成；手机 H5/微信真机验证、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 资源管线核心与验收级集成已完成（`@ventogame/assets`、`asset-compiler`、`@ventogame/remote-assets`、本地 HTTP/FS spike 49/49、`@ventogame/assets-graphics` 上传适配器、资源管线验收 15 项；生产化平台持久化存储适配器、Studio/热更新后置；account/update/compliance/analytics 按 ADR-0013 推迟 P4/P5）；P3 动态环境系统已落地并完成真实双后端环境 Demo 验收（`@ventogame/environment`、`@ventogame/environment-renderer`、`@ventogame/environment-audio`；headless Chrome 159 WebGL2+WebGPU 五预设 tolerance 0 逐像素一致、过渡/空闲 Profile 36/36，证据等级 2 仅本机，非真机/微信；实例化粒子/真实音频播放/真机未验证）；下一步推进 P4 武侠 RPG Demo 与平台适配/真机验证）**
 
 > **优先级原则：引擎是本，商业化是末。** 商业化能力在 P0–P3 只落接口，不落实现（[ADR-0013](adr/0013-commercialization-interface-only.md)）。
 
@@ -103,7 +85,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 > Capability 集合与 L0–L3 Feature Level 推导、Null 后端与状态机、RenderTarget 抽象、RenderGraph（依赖排序 / 单项 Capability 降级 / clear / 降级事件默认经 `device.events` / target-input 重叠与归属存活校验）、
 > L0 命令流 id 化（ADR-0015）、独立 TransientTargetPool；最小构建期着色器链（`bun run build:shaders`，naga 31.0.1，产物 gitignore）；
 > 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind；G2b：WebGL2 资源与管线（buffer / texture / sampler / shader / pipeline / BindGroup / FBO RenderTarget / colorTexture / resize / destroy / context loss 终态；`api/validation.ts` 单份校验）；G2c：WebGL2 draw 与状态（帧状态机、Pass / viewport / scissor、blend / cull / depth、动态 VAO、draw / drawIndexed / instancing、UBO + sampler 绑定、baseVertex / firstInstance 仿真、索引偏移对齐；[ADR-0019](adr/0019-renderer-l0-draw-contract.md)）；Engine 可选 `EngineRenderer` 渲染回调（渲染实现由调用方注入，engine 不依赖 graphics）。
-> 累计 **1839** 项 TS 测试（96 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`、`bun run example:sprite`；
+> 累计 **2124** 项 TS 测试（114 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`、`bun run example:sprite`；
 > 真实浏览器验证：`bun run tools/spikes/webgl2-pixels/run.ts --json`（Chrome 159 headless，ANGLE Metal 与 SwiftShader 均 **11/11 通过**：FBO / UBO / texture+sampler / viewport / scissor / blend / depth / 多 Pass `colorTexture` / resize / `readPixels`；`tests/webgl2-pixels-spike.test.ts` 14 项静态契约；证据等级 2，不等于真机）；`tools/spikes/web-2d-demo` 在 Chrome 159 / ANGLE Metal 上 **27/27 通过**（BrowserPlatform → WebGL2GraphicsDevice → 生成 sprite 着色器 → Camera/SpriteBatch/RenderGraph → Engine/EngineRenderer → InputState 真实 CDP 输入 → readPixels/PNG；`tests/web-2d-demo-spike.test.ts` 21 项静态契约；修复 2 个生产缺陷并加入 `tests/webgl2-buffer-targets.test.ts` 6 项回归）；`tools/spikes/webgl2-smoke` 保留 context / limits / stride 证据。
 > **下一组切片**：WebGPU mipmap 生成集成（真实 Chrome raw 验证，checks 26/26）+ P2 资源管理核心包 `@ventogame/assets`（八态/依赖/引用/预加载/LRU/预算/GPU 表，90 项）+ asset-compiler / remote-assets（本地 HTTP/文件系统 spike 49/49）+ 资源管线集成验收（15 项/30 轮场景切换）+ WebGPU `writeTexture` 帧内 COW（21 项 fake + 真实 Demo 26/26 回归）已完成（2026-12-16）。接下来推进 P3 动态环境系统；P1/P2 剩余：手机 H5 / Android WebView / iOS Safari / 微信抖音真机验证、输入/音频真机验证、context restore、R8/RG8 真实驱动 mipmap 与同帧多写像素验证、生产化 GraphicsDevice 上传适配器、浏览器/小游戏持久化存储适配器；Studio/热更新按路线图后置，商业化平台服务按 ADR-0013 推迟 P4/P5。
 
@@ -137,20 +119,20 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] 未释放句柄清单为空——`tests/p2-asset-acceptance.test.ts` 场景切换、取消、上传失败与回滚后 `getUnreleasedHandles()===[]`、`getGpuLeaks()===[]`、GPU live 0（fake GL/fake transport，等级 1）
 - [x] 远程资源包：校验失败可回滚，不产生半成品状态——fake 集成（旧包保留/`.incoming` 清理/无新包半成品/预算不变）与本机真实 HTTP+文件系统 spike（篡改→`PACK_CHECKSUM_MISMATCH`→旧 v1 保留→修复后 v2 原子替换；原子替换失败回滚，49/49）均通过；远程 CDN/真机未验证
 
-### P3 — 动态环境系统 ⬜
+### P3 — 动态环境系统 🟡（核心与验收级真实双后端 Demo 完成，实例化粒子/真实音频/真机未验证）
 
 实现：
 
-- [ ] Time / Weather / Lighting
-- [ ] Environment Controller（全局环境参数块 + 插值与状态转换）
-- [ ] Sky Shader / Particle（雨雪雾）/ Material 参数动态更新
-- [ ] 环境驱动的音频
+- [x] Time / Weather / Lighting——`@ventogame/environment` 预设规范化与确定性派生（白天/夜晚/晴/雨/雪/雾、太阳方向、环境光/太阳光/雾色、湿滑/积雪/风；`season`/`day` 仅存储透传）；`EnvironmentTimeline` 整数分钟推进 + daily/once 天气/光照/氛围事件（确定性无 wall clock/timers、单 tick 上限原子拒绝）；`tests/environment-*.test.ts`（核心 90 + timeline 25，纯核心等级 1，ADR-0030）
+- [x] Environment Controller（全局环境参数块 + 插值与状态转换）——96 字节/24 floats 统一 `EnvironmentUniforms`（WGSL struct 与 std140 对齐一致，小端编码）、`setPreset/setTime/setWeather/setLighting/setAtmosphere`、smoothstep 过渡/环形时间/风/太阳方向、`update` 空闲零工作、`uniformVersion` 驱动按变化上传、订阅异常隔离；`EnvironmentAudioPlan` 6 层纯数据计划（ADR-0030）
+- [x] Sky Shader / Particle（雨雪雾）/ Material 参数动态更新——`assets/shaders/environment-sky.wgsl` + `environment-weather.wgsl`（构建期 naga 31.0.1 GLSL ES 3.00 + meta）；`@ventogame/environment-renderer`：`EnvironmentUniformBuffer` 共享 UBO 只在 `uniformVersion` 变化时上传一次、`EnvironmentSkyRenderer`/`EnvironmentWeatherRenderer`/`EnvironmentSurfaceRenderer`（独立串行 Pass：Sky clear → Surface alpha → Weather alpha）；Demo 同一程序化地图表面 shader 消费同一 96B UBO（`examples/environment-demo/shaders/environment-surface.wgsl`）；测试 fake GL/fake WebGPU + 真实 naga 编译（renderer 52 项）与真实 Chrome 双后端 Demo 36/36（ADR-0030）；**当前雨/雪/雾为 L0 全屏程序化覆盖层，不是 GPU 实例化粒子系统**
+- [x] 环境驱动的音频——`@ventogame/environment-audio` 的 `EnvironmentAudioDirector`：基于 `platform` 的 `AudioPlatform`/`AudioStreamPlayer` 接口，按 `uniformVersion` 缓存同步（版本未变零播放器调用）、懒创建层播放器、音量变化才 `setVolume`、增益归零 `stop` 复用、`dispose` 取消订阅并释放、能力缺失 `CAPABILITY_UNAVAILABLE`、层内错误隔离、`player.lastError` 记录；`tests/environment-audio-director/boundary` 39 项（fake AudioPlatform 等级 1，ADR-0030）；**未接入真实音频资源/播放，未做浏览器/真机发声与 autoplay 验证**
 
 验收：
 
-- [ ] 同一张地图动态展示白天、夜晚、晴天、雨天、雾天
-- [ ] 环境变化不每帧无条件遍历所有物体（Profiler 验证）
-- [ ] 环境参数在 WebGPU（UBO）与 WebGL2（uniform block）两侧行为一致
+- [x] 同一张地图动态展示白天、夜晚、晴天、雨天、雾天——真实 headless Chrome 159.0.8154.59 / Apple Metal 3（等级 2 仅本机，非微信/手机真机）：`tools/spikes/environment-demo/run.ts` 36/36 checks，同一程序化地图 320×180 五预设 `day-clear`/`night-clear`/`rain`/`fog`/`snow` 双后端像素 hash（`2c230211b246e7dd` / `b41ecbe57118bd0b` / `9fbc49542e7fe855` / `ac1826c11c0c77ca` / `3d6d9aa2f68791e4`）、10/10 预设对全画面差异（`mismatchPixels=57600`、`maxChannelDelta≥104`）；过渡 `day-clear→night-clear` 4 步中间帧与最终收敛、可见 canvas/离屏截图 PNG 与读回 0 差异
+- [x] 环境变化不每帧无条件遍历所有物体（Profiler 验证）——Demo 埋点实测（等级 2 本机 headless）：地图为单全屏程序化 Pass（`sceneObjectIterations=0`、`materialObjectUpdates=0`、固定每帧 3 draw）；空闲 120 帧 `uniformVersion`/上传计数不变（`idleUploadsDuringIdle=0`）；过渡 4 步版本增量 4 = 两后端 UBO 上传增量 4（共享 UBO 每版本只上传一次）；`environmentUpdateMs` 平均 0.002ms/最大 0.1ms（仅 JS 计时，非性能基线）；**未实测真实场景数百物体遍历/真机 GPU**
+- [x] 环境参数在 WebGPU（UBO）与 WebGL2（uniform block）两侧行为一致——fake 层 96 字节上传逐字节一致 + 真实 Chrome 真实 WebGPU/WebGL2 五预设全部 `mismatchPixels:0`/`maxChannelDelta:0`（tolerance 0），过渡每步跨后端 0 差异；真实驱动坐标约定见 ADR-0030（规范 WGSL `clip.y=-1` 顶部 + demo 构建期 WebGPU 顶点 y 变体），未验证真机/微信 WebGL2/WebGPU
 
 ### P4 — 武侠 RPG Demo ⬜
 
@@ -264,6 +246,8 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **P1 切片 — WebGPU 真实异步回读（G4b-2b）+ 真实浏览器 WebGPU 可行性 spike + SpriteBatch WGSL 支持**（2026-12-16）：`packages/graphics/src/webgpu/{context,constants,device}.ts` 新增 `WebGPUMapMode`、`mapAsync/getMappedRange/unmap`、`copyTextureToBuffer` 与 copy 描述类型；`WebGPUDevice.readPixelsAsync` 实现 staging（`MAP_READ|COPY_DST`）+ 256 对齐行去 padding + 校验/错误清理，`tests/webgpu-readpixels.test.ts` 35 项（fake 等级 1）；`tools/spikes/webgpu-feasibility` 在 headless Chrome 159 / Apple Metal 真实 WebGPU 上 38/38 checks（canvas `rgba8unorm`、异步回读、对齐、`sprite-batch.wgsl` 编译/绘制像素；等级 2，发现 WebGPU v 方向/UV 需统一）；`packages/renderer-2d` 支持 `language:'wgsl'` 与 `spriteBatchShaderFromWgsl`（`tests/renderer-2d-sprite-batch-wgsl.test.ts` 10 项）。全量 `bun test` 1439 passed / 0 failed（79 文件），`bun run typecheck` 通过；真实 WebGPU 浏览器 38/38 退出码 0。
 - [x] **P1 切片 — 真实 WebGPU 2D Demo + 双后端 golden 对齐（ADR-0026）+ mipmap blit 资产**（2026-12-16）：`examples/web-gpu-demo` + `tools/spikes/web-gpu-demo` 在 headless Chrome 159 / Apple Metal 真实 WebGPU 上 23/23 checks，与同页真实 WebGL2 参考逐像素对比（tolerance 0）`rt-a-scene` / 多 Pass `rt-b-sampled` 均 `mismatchPixels:0`、`maxChannelDelta:0`、hash `9551f4fcf4fb7280`；`captureScreenshotAsync` PNG 0 差异、`canvas.toDataURL` 0 差异；修复 `SpriteBatch` WGSL 变体坐标/UV 适配、WebGPU `writeTexture` 行序归一化、原生 BindGroup 资源句柄、`writeBuffer` 帧内 COW、屏幕 present 回读时序记录；`tests/web-gpu-demo-spike.test.ts` 27 项；`assets/shaders/mipmap-blit.wgsl` + 生成模块 + `tests/mipmap-blit-wgsl.test.ts` 9 项（尚未接入资源层）；WebGL2 既有 Demo 真实回归 27/27、可行性 spike 38/38。全量 `bun test` 1481 passed / 0 failed（81 文件），`bun run typecheck` 通过。
 - [x] **P1 切片 — WebGPU mipmap 生成集成 + 真实 Chrome raw 验证**（2026-12-16）：`WebGPUResources.createTexture` 对 `mipmaps:true` 自动附加 `RENDER_ATTACHMENT | TEXTURE_BINDING`；`writeTexture` 在完整 mip0 上传后懒创建并缓存 blit pipeline（`MIPMAP_BLIT_WGSL`、按格式缓存）、逐级单层 view/bind group、独立 command encoder 多 render pass `draw(3,1,0,0)`、一次 finish+submit、失败 `INTERNAL` 保留 stage/cause 且不缓存失败对象；`tests/webgpu-mipmaps.test.ts` 32 项（fake 等级 1）；`web-gpu-demo` 真实 Chrome raw mipmap 验证（4×4 RGBA8、mipLevelCount 3，mip1 四像素/mip2 平均 0 误差、不镜像、无 validation error），checks 26/26，golden 0 差异/hash 仍 `9551f4fcf4fb7280`；WebGL2 回归 27/27。R8/RG8/RGBA16F 真实驱动未验证，`writeTexture` 帧内 COW 未实现。
+- [x] **P3 切片 — 环境核心 + 环境音频导演 + 生产化 GPU 上传适配器**（2026-12-16，ADR-0030/0031）：`packages/environment`（预设规范化/确定性派生/96B 统一 UBO/控制器/音频计划/`EnvironmentTimeline`，核心 90 + timeline 25 项）；`packages/environment-audio`（`EnvironmentAudioDirector` 按版本同步/懒创建/stop 复用/错误隔离/自动订阅，39 项 fake AudioPlatform 等级 1）；`packages/assets-graphics`（`GraphicsAssetUploader` 纹理/缓冲上传、取消/失败清理/幂等 release/dispose、AssetManager 自动 GPU 表登记，56 项 fake WebGL2/WebGPU 等级 1）；根 `tsconfig`/`typecheck` 注册三包。
+- [x] **P3 切片 — 环境渲染器 + 真实双后端环境 Demo（WebGL2 vs WebGPU 0 像素差异）**（2026-12-16，ADR-0030）：`assets/shaders/environment-sky.wgsl` / `environment-weather.wgsl`（构建期 naga GLSL+meta）；`packages/environment-renderer`（shader helper/共享 `EnvironmentUniformBuffer`/Sky/Weather/Surface 全屏 Pass，fake GL/WebGPU 双后端 + naga 真实编译 52 项）；`examples/environment-demo` + `tools/spikes/environment-demo` 在真实 Chrome 159.0.8154.59 / Apple Metal 3 上 36/36 checks：5 预设双后端 hash 一致、`mismatchPixels:0`/`maxChannelDelta:0`（tolerance 0）、过渡/空闲 Profile（`idleUploadsDuringIdle=0`、每帧 3 draw、`sceneObjectIterations=0`）、截图 0 差异、清理无错；`tests/environment-demo-spike.test.ts` 23 项；全量 `bun test` 2124 passed / 0 failed（114 文件），`bun run typecheck` 通过；真实运行 `web-gpu-demo` 26/26、`web-2d-demo` 27/27 回归通过。
 - [x] **P2 切片 — asset-compiler + remote-assets + 本地 HTTP/文件系统 spike**（2026-12-16，ADR-0028）：`tools/asset-compiler/`（输入清单校验/确定性 manifest/pack/WGSL 变体 via naga/原子写入/CLI，`tests/asset-compiler.test.ts` 92 项）；`packages/remote-assets`（纯 TS SHA-256、`PackStorage`/`PackTransport` 注入、`MemoryPackStorage`/`HttpPackTransport`、`RemoteAssetClient implements RemoteAssetService`：分段 Range 续传、校验失败 `.incoming` 清理回滚、版本不匹配回退本地、Storage Budget、`PACK_STORAGE_BUDGET_EXCEEDED`、并发去重；`tests/remote-assets-*.test.ts` 99 项）；`tools/spikes/remote-assets-http/` 在真实 Bun.serve 本地 HTTP + `node:fs/promises` 临时文件系统 49/49（Range 206/416/断点续传/校验回滚/原子替换失败恢复/预算/无残留，等级 2 仅本机）；`tests/remote-assets-http-spike.test.ts` 19 项静态；`docs/architecture/08` 新增错误码与范围决议（account/update/compliance/analytics 按 ADR-0013 推迟 P4/P5）。
 - [x] **P2 切片 — 资源管线验收集成 + WebGPU writeTexture 帧内 COW**（2026-12-16，ADR-0029）：`tests/p2-asset-acceptance.test.ts` 15 项/1545 断言（编译→取包→AssetManager→WebGL2 fake GL 上传/释放→30 轮场景切换 live GPU/内存/句柄/泄漏稳定、取消/上传失败清理、回滚/版本不匹配/预算/断点续传/并发；等级 1，非真机内存实测）；`WebGPUResources.writeTexture` 帧作用域 COW（mip0 逻辑 shadow、视图签名触发 BindGroup 重建、retired native 提交后销毁、mipmap 重生成与旧快照语义、失败回滚、`RenderTarget.colorTexture` 帧内已使用后显式 `INVALID_STATE`；`tests/webgpu-texture-cow.test.ts` 21 项 fake 等级 1；真实 Chrome WebGPU Demo 回归 26/26、golden 0 差异/hash `9551f4fcf4fb7280`）；全量 `bun test` 1839 passed / 0 failed（96 文件），`bun run typecheck` 通过。
 - [x] **P2 切片 — 资源管理核心包 `@ventogame/assets`**（2026-12-16，ADR-0027）：八态状态机（`ASSET_STATE_TRANSITIONS`、`Released` 可复用）、manifest 校验与 DAG/循环检测、注入式 loader/decoder/uploader、分阶段重试（指数退避）与取消（全部等待者取消才 abort；迟到资源释放）、引用计数 + Scope/Group、并发去重、优先级预加载 + cache 预算准入、LRU、`MemoryBudget` 分类/压力 normal/warning/critical、`MemoryStat` measured/estimated/unknown、`GpuResourceTable`/泄漏检测、诊断 API；`tests/assets-*.test.ts` 90 项（纯核心，无 GPU/平台/真机）；根 `tsconfig.json`/`typecheck` 注册。全量 `bun test` 1604 passed / 0 failed（87 文件），`bun run typecheck` 通过。
@@ -273,7 +257,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] 需求文档 v0.1.0 审视（[review/2026-12-14-solution-review.md](review/2026-12-14-solution-review.md)）
 - [x] 第二轮方案审视（[review/2026-12-15-solution-review-2.md](review/2026-12-15-solution-review-2.md)）
 - [x] 架构文档体系（`docs/architecture/` 00–09）
-- [x] ADR 0001–0029（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成；0022 2D 正交相机与 Sprite Batch；0023 输入抽象与 InputState；0024 WebGPU 上下文边界与 L0 能力/限制探测；0025 异步像素回读与截图；0026 跨后端 2D 坐标/纹理行序约定与 WebGPU 真实设备语义修正；0027 P2 资源管理核心包 `@ventogame/assets`；0028 asset-compiler 与 remote-assets（含平台服务范围决议）；0029 WebGPU `writeTexture` 帧内 COW）
+- [x] ADR 0001–0031（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成；0022 2D 正交相机与 Sprite Batch；0023 输入抽象与 InputState；0024 WebGPU 上下文边界与 L0 能力/限制探测；0025 异步像素回读与截图；0026 跨后端 2D 坐标/纹理行序约定与 WebGPU 真实设备语义修正；0027 P2 资源管理核心包 `@ventogame/assets`；0028 asset-compiler 与 remote-assets（含平台服务范围决议）；0029 WebGPU `writeTexture` 帧内 COW；0030 P3 动态环境系统；0031 生产化 GraphicsDevice AssetUploader 适配器）
 - [x] 平台约束核验：微信小游戏（官方文档，含 WebGPU / 广告 / 更新 / 合规 / 官方引擎适配方案）、抖音小游戏（部分官方文档）、Web/Android（WebGPU 矩阵）、**Web 端广告能力（三类来源 + 逐渠道 API + 政策约束）**
 - [x] **微信小游戏官方文档全量本地镜像**（1849 页 / 5.76 MB，抓官方 Markdown 端点；工具 `tools/fetch-wechat-docs.ts`；位置 `docs/vendor/wechat-minigame/`）
 - [x] AGENTS.md

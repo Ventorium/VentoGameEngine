@@ -308,6 +308,8 @@ export default defineComponent({
 - 场景引用环境预设；运行时可由 Environment Controller 插值过渡（见 [01](01-render-target.md) §6）。
 - 环境参数通过**全局参数块**分发给各 Pass / 材质，不逐个改材质对象。
 
+- **运行时实现状态（2026-12-16，ADR-0030）**：`@ventogame/environment` 的 `normalizeEnvironmentPreset` 与 `specs/env.schema.json` 对齐并收紧运行时范围（`version` 仅 1；`weather.type` 仅内置 `clear/rain/snow/fog`；`lighting.preset` 内置 `auto/overcast-soft/bright-day/night-blue/sunset-warm`；未知字段按 Schema 忽略或拒绝规则明确；非法输入 `INVALID_ARGUMENT` 带 path/hint）；`EnvironmentController`/`EnvironmentTimeline` 由代码驱动插值与天气/光照事件，不直接读写 `env/*.env.json`（资源加载/场景引用接线待后续）；`scripts`/CLI 的 env 预设校验仍由 `specs/env.schema.json` 负责。
+
 ## 10. 校验（`vento validate`）
 
 | 检查 | 级别 |

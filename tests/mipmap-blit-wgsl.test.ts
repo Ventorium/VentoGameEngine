@@ -233,6 +233,12 @@ describe('buildEngineShaders 构建链兼容（naga 31.0.1）', () => {
     const generated = outputs.map((file) => basename(file)).sort();
     expect(generated).toEqual(
       [
+        'environment-sky.fragment.webgl2.glsl',
+        'environment-sky.vertex.webgl2.glsl',
+        'environment-sky.webgl2.meta.json',
+        'environment-weather.fragment.webgl2.glsl',
+        'environment-weather.vertex.webgl2.glsl',
+        'environment-weather.webgl2.meta.json',
         'mipmap-blit.fragment.webgl2.glsl',
         'mipmap-blit.vertex.webgl2.glsl',
         'mipmap-blit.webgl2.meta.json',

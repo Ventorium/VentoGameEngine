@@ -1,0 +1,16 @@
+{
+  "name": "@ventogame/environment",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 动态环境核心（Runtime Core）：环境预设规范化、确定性参数派生、统一环境 Uniform 块、EnvironmentController、EnvironmentTimeline 与纯数据音频计划",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*"
+  }
+}

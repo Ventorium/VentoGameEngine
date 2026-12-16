@@ -298,6 +298,8 @@ Environment Controller 产出全局参数块，各 Pass 统一消费（见 [01](
 
 - 同一份 WGSL 声明，转译后由 meta 映射到 uniform block。
 - 天气/时间变化时更新一次，**不逐帧遍历所有物体**。
+
+**P3 实现状态（2026-12-16，ADR-0030）**：`@ventogame/environment-renderer` 提供 `EnvironmentUniformBuffer`（96 字节 `['uniform','copy-dst']`，仅 `controller.uniformVersion` 变化时 `writeBuffer` 一次，`sync()` 同版本返回 false，多 Pass 共享）与 `EnvironmentSkyRenderer`/`EnvironmentWeatherRenderer`/`EnvironmentSurfaceRenderer`（全屏三角形、显式 pipeline/layout/bind group、`render(passEncoder)`、显式 `dispose`，不按后端名分支）；GLSL ES 3.00 经构建期 naga 生成、WebGPU 运行时使用 WGSL 变体（规范顶点 `clip.y=-1` 顶部约定见 ADR-0030）；真实 Chrome 159 WebGL2 vs WebGPU 五预设 tolerance 0 0 像素差异（`tools/spikes/environment-demo` 36/36，等级 2 仅本机，非真机/微信）。引擎 `PassEncoder.setPipeline` 要求当前槽位 layout 一致，因此 Sky/Surface/Weather 必须拆为独立串行 RenderPass；WebGPU 真实驱动同帧多写像素用例、实例化粒子、真机验证仍待做。
 - UI Pass 不消费世界光照参数（UI 不受世界光照影响）。
 
 ## 9. 截图路径
