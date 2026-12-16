@@ -56,6 +56,7 @@ const MAIN_TS_FILE = join(EXAMPLE_DIR, 'main.ts');
 const INDEX_HTML_FILE = join(EXAMPLE_DIR, 'index.html');
 const SHADER_SRC_DIR = join(REPO_ROOT, 'assets', 'shaders');
 const SPRITE_WGSL_FILE = 'sprite-batch.wgsl';
+const MIPMAP_BLIT_WGSL_FILE = 'mipmap-blit.wgsl';
 const SPRITE_SHADER_FILES = {
   vertex: 'sprite-batch.vertex.webgl2.glsl',
   fragment: 'sprite-batch.fragment.webgl2.glsl',
@@ -347,6 +348,10 @@ interface ShaderArtifacts {
     readonly bytes: number;
     readonly hash: string;
   };
+  readonly mipmapWgsl: {
+    readonly bytes: number;
+    readonly hash: string;
+  };
 }
 
 interface SpriteShaderBundle {
@@ -358,6 +363,7 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
   readonly bundle: SpriteShaderBundle;
   readonly artifacts: ShaderArtifacts;
   readonly wgslSource: string;
+  readonly mipmapWgslSource: string;
 }> {
   const cargoCheck = Bun.which('cargo');
   try {
@@ -398,11 +404,23 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
     present: wgslSource.length > 0,
     bytes: Buffer.byteLength(wgslSource, 'utf8'),
   };
-  const allFiles = [...files, wgslFile];
+  const mipmapWgslPath = join(SHADER_SRC_DIR, MIPMAP_BLIT_WGSL_FILE);
+  let mipmapWgslSource = '';
+  try {
+    mipmapWgslSource = readFileSync(mipmapWgslPath, 'utf8');
+  } catch (error) {
+    throw new Error(`failed to read WGSL asset ${mipmapWgslPath}: ${errorMessage(error)}`);
+  }
+  const mipmapWgslFile: ShaderArtifactFile = {
+    name: MIPMAP_BLIT_WGSL_FILE,
+    present: mipmapWgslSource.length > 0,
+    bytes: Buffer.byteLength(mipmapWgslSource, 'utf8'),
+  };
+  const allFiles = [...files, wgslFile, mipmapWgslFile];
   const allPresent = allFiles.every((file) => file.present && (file.bytes ?? 0) > 0);
   if (!allPresent) {
     throw new Error(
-      `sprite-batch shader artifacts are incomplete under ${shaderDir}: ` +
+      `shader artifacts are incomplete under ${shaderDir}: ` +
         allFiles
           .filter((file) => !file.present || (file.bytes ?? 0) === 0)
           .map((file) => file.name)
@@ -423,6 +441,7 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
   return {
     bundle: { meta, files: glslFiles },
     wgslSource,
+    mipmapWgslSource,
     artifacts: {
       dir: shaderDir,
       files: allFiles,
@@ -430,6 +449,10 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
       wgsl: {
         bytes: Buffer.byteLength(wgslSource, 'utf8'),
         hash: hashText(wgslSource),
+      },
+      mipmapWgsl: {
+        bytes: Buffer.byteLength(mipmapWgslSource, 'utf8'),
+        hash: hashText(mipmapWgslSource),
       },
     },
   };
@@ -460,9 +483,11 @@ async function buildPageBundle(
   runDir: string,
   shaderBundle: SpriteShaderBundle,
   wgslSource: string,
+  mipmapWgslSource: string,
 ): Promise<{ readonly file: string; readonly bytes: number }> {
   const shaderDefine = JSON.stringify(shaderBundle);
   const wgslDefine = JSON.stringify(wgslSource);
+  const mipmapWgslDefine = JSON.stringify(mipmapWgslSource);
   let result: Awaited<ReturnType<typeof Bun.build>>;
   try {
     result = await Bun.build({
@@ -475,6 +500,7 @@ async function buildPageBundle(
       define: {
         __VENTO_SPRITE_SHADER__: shaderDefine,
         __VENTO_SPRITE_WGSL__: wgslDefine,
+        __VENTO_MIPMAP_BLIT_WGSL__: mipmapWgslDefine,
       },
     });
   } catch (error) {
@@ -986,6 +1012,7 @@ export interface WebGPU2DDemoJsonReport {
   readonly pixels?: unknown;
   readonly golden?: unknown;
   readonly screenshot?: unknown;
+  readonly mipmap?: unknown;
   readonly diagnostics?: unknown;
   readonly page?: Record<string, unknown>;
 }
@@ -1034,7 +1061,7 @@ function printSummary(
     write(
       `shader artifacts: ${report.shaderArtifacts.dir} (${report.shaderArtifacts.files
         .map((file) => `${file.name}:${file.bytes ?? 'missing'}`)
-        .join(', ')}; wgslHash=${report.shaderArtifacts.wgsl.hash})`,
+        .join(', ')}; wgslHash=${report.shaderArtifacts.wgsl.hash}; mipmapWgslHash=${report.shaderArtifacts.mipmapWgsl.hash})`,
     );
   }
   if (report.bundleBytes !== undefined) write(`bundled main.js: ${report.bundleBytes} bytes`);
@@ -1129,11 +1156,13 @@ async function main(): Promise<number> {
     run.runDir = runDir;
     const shaderDir = join(runDir, SHADER_DIR_NAME);
     mkdirSync(shaderDir, { recursive: true });
-    const { bundle, artifacts, wgslSource } = await buildAndReadShaderArtifacts(shaderDir);
+    const { bundle, artifacts, wgslSource, mipmapWgslSource } =
+      await buildAndReadShaderArtifacts(shaderDir);
     shaderArtifacts = artifacts;
     if (wgslSource.length === 0) throw new Error('WGSL asset is empty');
+    if (mipmapWgslSource.length === 0) throw new Error('mipmap-blit WGSL asset is empty');
 
-    const bundleInfo = await buildPageBundle(runDir, bundle, wgslSource);
+    const bundleInfo = await buildPageBundle(runDir, bundle, wgslSource, mipmapWgslSource);
     bundleBytes = bundleInfo.bytes;
 
     const server = startPageServer(runDir);
@@ -1225,9 +1254,23 @@ async function main(): Promise<number> {
       ? page['shader']['wgsl']['hash']
       : null;
   const shaderHashMatch = shaderArtifacts !== null && shaderCheck !== null ? shaderArtifacts.wgsl.hash === shaderCheck : null;
+  const mipmapShaderCheck =
+    page !== null &&
+    isRecord(page['shader']) &&
+    isRecord(page['shader']['mipmapWgsl']) &&
+    typeof page['shader']['mipmapWgsl']['hash'] === 'string'
+      ? page['shader']['mipmapWgsl']['hash']
+      : null;
+  const mipmapShaderHashMatch =
+    shaderArtifacts !== null && mipmapShaderCheck !== null
+      ? shaderArtifacts.mipmapWgsl.hash === mipmapShaderCheck
+      : null;
   const reportDiagnostics = {
     ...diagnostics,
     ...(shaderHashMatch === null ? {} : { wgslAssetHashMatch: shaderHashMatch }),
+    ...(mipmapShaderHashMatch === null
+      ? {}
+      : { mipmapWgslAssetHashMatch: mipmapShaderHashMatch }),
   };
 
   let report: WebGPU2DDemoJsonReport = {
@@ -1254,17 +1297,24 @@ async function main(): Promise<number> {
           pixels: page['pixels'],
           golden: page['golden'],
           screenshot: page['screenshot'],
+          ...(page['mipmap'] === undefined ? {} : { mipmap: page['mipmap'] }),
           page,
         }),
     diagnostics: reportDiagnostics,
   };
 
-  if (shaderHashMatch === false) {
+  if (shaderHashMatch === false || mipmapShaderHashMatch === false) {
+    const hashError =
+      shaderHashMatch === false && mipmapShaderHashMatch === false
+        ? 'WGSL asset hash mismatch between driver and page (sprite-batch + mipmap-blit)'
+        : shaderHashMatch === false
+          ? 'WGSL asset hash mismatch between driver and page'
+          : 'mipmap-blit WGSL asset hash mismatch between driver and page';
     report = {
       ...report,
       ok: false,
       exitCode: 1,
-      error: report.error === undefined ? 'WGSL asset hash mismatch between driver and page' : `${report.error}; WGSL asset hash mismatch`,
+      error: report.error === undefined ? hashError : `${report.error}; ${hashError}`,
     };
   }
 

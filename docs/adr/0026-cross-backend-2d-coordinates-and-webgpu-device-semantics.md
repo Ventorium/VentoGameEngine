@@ -54,7 +54,7 @@
 
 - 新增 `assets/shaders/mipmap-blit.wgsl`（WGSL 唯一来源；`vs_main`/`fs_main`；`@builtin(vertex_index)` 全屏三角形；绑定 `@group(0) @binding(0)` 源纹理、`@binding(1)` 采样器；`textureSampleLevel(..., 0.0)`；UV 公式保证源/目标 texel 对应、不镜像不翻转；推导见资产注释）。
 - 生成模块 `packages/graphics/src/webgpu/mipmap-blit-wgsl.ts`（`MIPMAP_BLIT_WGSL`，由 `bun run tools/build-engine-shaders.ts --emit-mipmap-blit-module` 从资产生成；`tests/mipmap-blit-wgsl.test.ts` 验证逐字节同步、naga 31.0.1 编译通过、静态边界）。naga 构建链已将 `mipmap-blit.wgsl` 编译生成 GLSL/meta（构建产物验证；运行时仅 WebGPU 使用 WGSL）。
-- 尚未接入 `WebGPUResources.writeTexture` 自动生成 mip 链；接入时需：mipmap 纹理原生 usage 自动含 `RENDER_ATTACHMENT`、各 mip 单层 `createView({ baseMipLevel, mipLevelCount:1 })`、内部 linear+clamp 采样器与专用 layout/pipeline/pipelineLayout 预热缓存、完整 mip0 上传后逐级 draw 全屏三角形并 `queue.submit`、失败清理；详见 `tests/mipmap-blit-wgsl.test.ts` 与后续切片。
+- 2026-12-16：**mipmap 生成已接入 `WebGPUResources.writeTexture`**（见 `packages/graphics/src/webgpu/mipmap-blit.ts`、`tests/webgpu-mipmaps.test.ts` 32 项）：`mipmaps:true` 原生 usage 自动附加 `RENDER_ATTACHMENT | TEXTURE_BINDING`；完整 mip0 上传后懒创建/缓存 blit pipeline（按格式缓存）、每级单层 view/bind group、独立 command encoder 多 render pass `draw(3,1,0,0)`、一次 finish+submit；失败包装 `INTERNAL` 保留 stage/cause 且不缓存失败对象；子区域/非 mip0/`mipmaps:false` 不触发生成；`web-gpu-demo` 真实 headless Chrome raw mipmap 验证（4×4 RGBA8、mipLevelCount 3）mip1 四像素 `[32,0,0,255]/[96,64,0,255]/[160,128,64,255]/[224,192,128,255]`、mip2 `[128,96,48,255]` 全部 0 误差、不镜像、无 validation/uncaptured error（checks 26/26，golden hash 仍 `9551f4fcf4fb7280`）。真实驱动仅验证 RGBA8 raw 路径；R8/RG8/RGBA16F 与真实引擎采样链路由 fake 覆盖；`writeTexture` 帧内 COW 仍未实现。
 
 ### 7. 屏幕目标回读时序（真实 WebGPU 实测）
 
@@ -80,7 +80,7 @@
 - WebGPU `writeBuffer` 帧内 COW 增加内存与原生 Buffer 分配；`writeTexture` 帧内 COW 未实现（需后续补齐）。
 - WebGPU 屏幕回读受 present 时序限制（见 §7）。
 - 真实 WebGPU 证据仅覆盖本机 macOS Chrome 159 Apple Metal；微信小游戏 WebGPU（仅 Android，无 `popErrorScope`/MRT/异步管线编译等限制）、Android WebView、iOS Safari、真机仍未验证。
-- mipmap 生成尚待资源层集成（当前 `mipmaps:true` 纹理仍未生成 mip 链，能力声明需在集成后复核）；MSAA/MRT/storage/compute/device lost 事件仍待后续切片。
+- mipmap 生成已接入资源层并在真实 Chrome 验证 RGBA8 raw 路径；R8/RG8/RGBA16F mipmap 渲染与真实引擎采样链路未在真实驱动端到端验证；MSAA/MRT/storage/compute/device lost 事件仍待后续切片。
 
 ## 实现状态
 

@@ -150,3 +150,7 @@ export interface MemoryStat {
 - 禁止无限制预加载。
 - 禁止把估算内存当作实测内存用于验收。
 - 禁止在业务代码里直接创建 GPU 资源而不登记。
+
+## 9. 实现状态
+
+- 2026-12-16：P2 首个垂直切片落地 `@ventogame/assets`（ADR-0027）：八态状态机（`ASSET_STATE_TRANSITIONS`，`Released` 可复用终态）、规范化 manifest 校验与依赖图/循环检测、注入式 `AssetLoader/AssetDecoder/AssetUploader`、分阶段重试（指数退避）与取消（结构化 `CancellationSignal`，全部等待者取消才 abort 底层，迟到资源释放）、引用计数 + Scope/Group、并发去重、优先级预加载与 cache 预算准入、LRU（`maxEntries`/`maxIdleBytes`/cache/total）、`MemoryBudget`（默认 total 128 MiB / textures 64 / audio 16 / geometry 32 / wasm 16 / cache 32）与 `MemoryStat` measured/estimated/unknown、压力 normal/warning/critical、`GpuResourceTable` 与泄漏检测（`getUnreleasedHandles/getGpuLeaks`）、`getMemoryStats/getLoadStats` 诊断。`tests/assets-*.test.ts` 90 项，纯核心单测（无 GPU/平台/真机）；`asset-compiler`、`remote-assets`、真实 GraphicsDevice 上传适配器、平台服务、Studio/场景热更新与 P2 验收实测尚未完成。

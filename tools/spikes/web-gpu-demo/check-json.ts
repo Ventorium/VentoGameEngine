@@ -44,6 +44,235 @@ function isNonNegativeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function isRgbaTuple(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === 4 &&
+    value.every(
+      (channel) =>
+        typeof channel === 'number' &&
+        Number.isInteger(channel) &&
+        channel >= 0 &&
+        channel <= 255,
+    )
+  );
+}
+
+function validateMipmapWgslInfo(
+  value: unknown,
+  prefix: string,
+  requirePassed: boolean,
+  errors: string[],
+): void {
+  if (!isRecord(value)) {
+    errors.push(`${prefix} must be an object`);
+    return;
+  }
+  if (typeof value['source'] !== 'string') errors.push(`${prefix}.source must be a string`);
+  if (typeof value['define'] !== 'string') errors.push(`${prefix}.define must be a string`);
+  if (typeof value['injected'] !== 'boolean') errors.push(`${prefix}.injected must be boolean`);
+  if (!isNonNegativeInteger(value['bytes'])) errors.push(`${prefix}.bytes must be a non-negative integer`);
+  if (!isNonNegativeInteger(value['charLength'])) {
+    errors.push(`${prefix}.charLength must be a non-negative integer`);
+  }
+  if (typeof value['hash'] !== 'string') errors.push(`${prefix}.hash must be a string`);
+  if (typeof value['hasVertexEntryPoint'] !== 'boolean') {
+    errors.push(`${prefix}.hasVertexEntryPoint must be boolean`);
+  }
+  if (typeof value['hasFragmentEntryPoint'] !== 'boolean') {
+    errors.push(`${prefix}.hasFragmentEntryPoint must be boolean`);
+  }
+  if (requirePassed) {
+    if (value['source'] !== 'assets/shaders/mipmap-blit.wgsl') {
+      errors.push(`${prefix}.source must be "assets/shaders/mipmap-blit.wgsl" when ok is true`);
+    }
+    if (value['define'] !== '__VENTO_MIPMAP_BLIT_WGSL__') {
+      errors.push(`${prefix}.define must be "__VENTO_MIPMAP_BLIT_WGSL__" when ok is true`);
+    }
+    if (value['injected'] !== true) errors.push(`${prefix}.injected must be true when ok is true`);
+    if (!isPositiveInteger(value['bytes'])) errors.push(`${prefix}.bytes must be positive when ok is true`);
+    if (!isNonEmptyString(value['hash'])) errors.push(`${prefix}.hash must be non-empty when ok is true`);
+    if (value['hasVertexEntryPoint'] !== true || value['hasFragmentEntryPoint'] !== true) {
+      errors.push(`${prefix} must record vertex + fragment entry point presence when ok is true`);
+    }
+  }
+}
+
+function validateMipmap(
+  value: unknown,
+  prefix: string,
+  requirePassed: boolean,
+  errors: string[],
+): void {
+  if (!isRecord(value)) {
+    errors.push(`${prefix} must be an object`);
+    return;
+  }
+  if (!(value['error'] === null || typeof value['error'] === 'string')) {
+    errors.push(`${prefix}.error must be null or a string`);
+  }
+  if (requirePassed && value['error'] !== null) {
+    errors.push(`${prefix}.error must be null when ok is true`);
+  }
+  validateMipmapWgslInfo(value['wgsl'], `${prefix}.wgsl`, requirePassed, errors);
+
+  const texture = value['texture'];
+  if (!isRecord(texture)) {
+    errors.push(`${prefix}.texture must be an object`);
+  } else {
+    if (texture['width'] !== 4 || texture['height'] !== 4) {
+      errors.push(`${prefix}.texture must be 4x4`);
+    }
+    if (texture['format'] !== 'rgba8unorm') errors.push(`${prefix}.texture.format must be "rgba8unorm"`);
+    if (texture['mipLevelCount'] !== 3) errors.push(`${prefix}.texture.mipLevelCount must be 3`);
+    if (!isPositiveInteger(texture['usage'])) errors.push(`${prefix}.texture.usage must be a positive integer`);
+    if (!Array.isArray(texture['usageFlags'])) errors.push(`${prefix}.texture.usageFlags must be an array`);
+    if (typeof texture['sourceLayout'] !== 'string') errors.push(`${prefix}.texture.sourceLayout must be a string`);
+  }
+
+  const pipeline = value['pipeline'];
+  if (!isRecord(pipeline)) {
+    errors.push(`${prefix}.pipeline must be an object`);
+  } else {
+    for (const key of ['shaderModule', 'bindGroupLayout', 'pipelineLayout', 'sampler', 'renderPipeline', 'texture']) {
+      if (typeof pipeline[key] !== 'boolean') errors.push(`${prefix}.pipeline.${key} must be boolean`);
+      else if (requirePassed && pipeline[key] !== true) {
+        errors.push(`${prefix}.pipeline.${key} must be true when ok is true`);
+      }
+    }
+    for (const key of ['bindGroups', 'renderPasses', 'commandBuffersSubmitted']) {
+      if (!isNonNegativeInteger(pipeline[key])) {
+        errors.push(`${prefix}.pipeline.${key} must be a non-negative integer`);
+      }
+    }
+    if (requirePassed) {
+      if (pipeline['bindGroups'] !== 2) errors.push(`${prefix}.pipeline.bindGroups must be 2 when ok is true`);
+      if (pipeline['renderPasses'] !== 2) errors.push(`${prefix}.pipeline.renderPasses must be 2 when ok is true`);
+      if (pipeline['commandBuffersSubmitted'] !== 2) {
+        errors.push(`${prefix}.pipeline.commandBuffersSubmitted must be 2 when ok is true`);
+      }
+    }
+  }
+
+  const passes = value['passes'];
+  if (!Array.isArray(passes)) {
+    errors.push(`${prefix}.passes must be an array`);
+  } else if (requirePassed) {
+    if (passes.length !== 2) errors.push(`${prefix}.passes must contain 2 mip passes when ok is true`);
+    passes.forEach((pass, index) => {
+      const passAt = `${prefix}.passes[${index}]`;
+      if (!isRecord(pass)) {
+        errors.push(`${passAt} must be an object`);
+        return;
+      }
+      if (pass['sourceMip'] !== index || pass['targetMip'] !== index + 1) {
+        errors.push(`${passAt} must map mip ${index} -> ${index + 1}`);
+      }
+      if (pass['drawVertices'] !== 3) errors.push(`${passAt}.drawVertices must be 3`);
+      const expectedSize = index === 0 ? 2 : 1;
+      if (pass['targetWidth'] !== expectedSize || pass['targetHeight'] !== expectedSize) {
+        errors.push(`${passAt} target size must be ${expectedSize}x${expectedSize}`);
+      }
+    });
+  }
+
+  const mip1 = value['mip1'];
+  if (!isRecord(mip1)) {
+    errors.push(`${prefix}.mip1 must be an object`);
+  } else {
+    if (mip1['width'] !== 2 || mip1['height'] !== 2) errors.push(`${prefix}.mip1 must be 2x2`);
+    if (!Array.isArray(mip1['pixels']) || mip1['pixels'].length !== 4) {
+      errors.push(`${prefix}.mip1.pixels must contain 4 pixels`);
+    } else if (requirePassed) {
+      for (let index = 0; index < 4; index += 1) {
+        if (!isRgbaTuple(mip1['pixels'][index])) errors.push(`${prefix}.mip1.pixels[${index}] must be RGBA`);
+      }
+    }
+    if (!Array.isArray(mip1['expected']) || mip1['expected'].length !== 4) {
+      errors.push(`${prefix}.mip1.expected must contain 4 pixels`);
+    }
+    if (typeof mip1['matches'] !== 'boolean') errors.push(`${prefix}.mip1.matches must be boolean`);
+    else if (requirePassed && mip1['matches'] !== true) {
+      errors.push(`${prefix}.mip1.matches must be true when ok is true`);
+    }
+    if (!(mip1['maxChannelDelta'] === null || isNonNegativeInteger(mip1['maxChannelDelta']))) {
+      errors.push(`${prefix}.mip1.maxChannelDelta must be null or a non-negative integer`);
+    }
+  }
+
+  const mip2 = value['mip2'];
+  if (!isRecord(mip2)) {
+    errors.push(`${prefix}.mip2 must be an object`);
+  } else {
+    if (mip2['width'] !== 1 || mip2['height'] !== 1) errors.push(`${prefix}.mip2 must be 1x1`);
+    if (requirePassed && !isRgbaTuple(mip2['pixel'])) {
+      errors.push(`${prefix}.mip2.pixel must be RGBA when ok is true`);
+    }
+    if (!isRgbaTuple(mip2['expected'])) errors.push(`${prefix}.mip2.expected must be RGBA`);
+    if (typeof mip2['matches'] !== 'boolean') errors.push(`${prefix}.mip2.matches must be boolean`);
+    else if (requirePassed && mip2['matches'] !== true) {
+      errors.push(`${prefix}.mip2.matches must be true when ok is true`);
+    }
+    if (!(mip2['maxChannelDelta'] === null || isNonNegativeInteger(mip2['maxChannelDelta']))) {
+      errors.push(`${prefix}.mip2.maxChannelDelta must be null or a non-negative integer`);
+    }
+  }
+
+  if (typeof value['noMirror'] !== 'boolean') errors.push(`${prefix}.noMirror must be boolean`);
+  else if (requirePassed && value['noMirror'] !== true) {
+    errors.push(`${prefix}.noMirror must be true when ok is true`);
+  }
+
+  const readback = value['readback'];
+  if (!isRecord(readback)) {
+    errors.push(`${prefix}.readback must be an object`);
+  } else {
+    if (!isPositiveInteger(readback['bytesPerRow'])) {
+      errors.push(`${prefix}.readback.bytesPerRow must be a positive integer`);
+    }
+    if (!isPositiveInteger(readback['stagingBytes'])) {
+      errors.push(`${prefix}.readback.stagingBytes must be a positive integer`);
+    }
+    if (typeof readback['mapped'] !== 'boolean') errors.push(`${prefix}.readback.mapped must be boolean`);
+    if (!isNonNegativeInteger(readback['bytes'])) {
+      errors.push(`${prefix}.readback.bytes must be a non-negative integer`);
+    }
+    if (requirePassed) {
+      if (readback['bytesPerRow'] !== 256) {
+        errors.push(`${prefix}.readback.bytesPerRow must be 256 when ok is true`);
+      }
+      if (readback['mapped'] !== true) errors.push(`${prefix}.readback.mapped must be true when ok is true`);
+      if (readback['bytes'] !== readback['stagingBytes']) {
+        errors.push(`${prefix}.readback.bytes must equal stagingBytes when ok is true`);
+      }
+    }
+  }
+
+  const validation = value['validation'];
+  if (!isRecord(validation)) {
+    errors.push(`${prefix}.validation must be an object`);
+  } else {
+    if (typeof validation['pushed'] !== 'boolean') errors.push(`${prefix}.validation.pushed must be boolean`);
+    if (typeof validation['popped'] !== 'boolean') errors.push(`${prefix}.validation.popped must be boolean`);
+    if (!(validation['error'] === null || typeof validation['error'] === 'string')) {
+      errors.push(`${prefix}.validation.error must be null or a string`);
+    }
+    if (!(validation['popError'] === null || typeof validation['popError'] === 'string')) {
+      errors.push(`${prefix}.validation.popError must be null or a string`);
+    }
+    if (requirePassed) {
+      if (
+        validation['pushed'] !== true ||
+        validation['popped'] !== true ||
+        validation['error'] !== null ||
+        validation['popError'] !== null
+      ) {
+        errors.push(`${prefix}.validation must be a clean pushed/popped validation scope when ok is true`);
+      }
+    }
+  }
+}
+
 function validateCheckList(value: unknown, prefix: string, errors: string[]): void {
   if (!Array.isArray(value)) {
     errors.push(`${prefix} must be an array`);
@@ -329,7 +558,7 @@ export function validateWebGPU2DDemoResult(value: unknown): ValidationResult {
         errors.push(`.page.ok is true but checks failed: ${failed.join(', ')}`);
       }
     }
-    for (const field of ['adapter', 'shader', 'device', 'webgl2', 'frames', 'readback', 'pixels', 'golden', 'screenshot', 'diagnostics']) {
+    for (const field of ['adapter', 'shader', 'device', 'webgl2', 'frames', 'readback', 'pixels', 'golden', 'screenshot', 'mipmap', 'diagnostics']) {
       if (!isRecord(value[field])) errors.push(`.page.${field} must be an object when ok is true`);
     }
   }
@@ -379,6 +608,12 @@ export function validateWebGPU2DDemoResult(value: unknown): ValidationResult {
       if (!isPositiveInteger(glsl['vertexBytes']) || !isPositiveInteger(glsl['fragmentBytes'])) {
         errors.push('.page.shader.glsl vertexBytes / fragmentBytes must be positive');
       }
+      validateMipmapWgslInfo(shader['mipmapWgsl'], '.page.shader.mipmapWgsl', true, errors);
+    }
+    if (!isRecord(shader['mipmapWgsl'])) {
+      errors.push('.page.shader.mipmapWgsl must be an object when ok is true');
+    } else if (!ok) {
+      validateMipmapWgslInfo(shader['mipmapWgsl'], '.page.shader.mipmapWgsl', false, errors);
     }
   } else if (ok) {
     errors.push('.page.shader must be an object when ok is true');
@@ -439,6 +674,10 @@ export function validateWebGPU2DDemoResult(value: unknown): ValidationResult {
   if (value['screenshot'] !== undefined || ok) {
     if (!isRecord(value['screenshot'])) errors.push('.page.screenshot must be an object');
     else validateScreenshot(value['screenshot'], '.page.screenshot', ok, errors);
+  }
+  if (value['mipmap'] !== undefined || ok) {
+    if (!isRecord(value['mipmap'])) errors.push('.page.mipmap must be an object');
+    else validateMipmap(value['mipmap'], '.page.mipmap', ok, errors);
   }
   if (value['diagnostics'] !== undefined || ok) {
     if (!isRecord(value['diagnostics'])) errors.push('.page.diagnostics must be an object');
@@ -519,6 +758,13 @@ export function validateWebGPU2DDemoReport(value: unknown, exitCode?: number): V
       if (!isRecord(artifacts['wgsl']) || !isNonEmptyString(artifacts['wgsl']['hash'])) {
         errors.push('report.shaderArtifacts.wgsl.hash must be a non-empty string');
       }
+      if (
+        !isRecord(artifacts['mipmapWgsl']) ||
+        !isNonEmptyString(artifacts['mipmapWgsl']['hash']) ||
+        !isPositiveInteger(artifacts['mipmapWgsl']['bytes'])
+      ) {
+        errors.push('report.shaderArtifacts.mipmapWgsl must have positive bytes and non-empty hash');
+      }
     }
   }
   if (value['diagnostics'] !== undefined) {
@@ -530,6 +776,15 @@ export function validateWebGPU2DDemoReport(value: unknown, exitCode?: number): V
       }
       if (!Array.isArray(value['diagnostics']['exceptions'])) {
         errors.push('report.diagnostics.exceptions must be an array');
+      }
+      if (
+        value['diagnostics']['mipmapWgslAssetHashMatch'] !== undefined &&
+        typeof value['diagnostics']['mipmapWgslAssetHashMatch'] !== 'boolean'
+      ) {
+        errors.push('report.diagnostics.mipmapWgslAssetHashMatch must be boolean when present');
+      }
+      if (value['ok'] === true && value['diagnostics']['mipmapWgslAssetHashMatch'] !== true) {
+        errors.push('report.diagnostics.mipmapWgslAssetHashMatch must be true when ok is true');
       }
     }
   }
@@ -547,6 +802,10 @@ export function validateWebGPU2DDemoReport(value: unknown, exitCode?: number): V
   if (value['screenshot'] !== undefined) {
     if (!isRecord(value['screenshot'])) errors.push('report.screenshot must be an object when present');
     else validateScreenshot(value['screenshot'], 'report.screenshot', value['ok'] === true, errors);
+  }
+  if (value['mipmap'] !== undefined) {
+    if (!isRecord(value['mipmap'])) errors.push('report.mipmap must be an object when present');
+    else validateMipmap(value['mipmap'], 'report.mipmap', value['ok'] === true, errors);
   }
   if (value['page'] !== undefined) {
     const pageValidation = validateWebGPU2DDemoResult(value['page']);
@@ -566,6 +825,7 @@ export function validateWebGPU2DDemoReport(value: unknown, exitCode?: number): V
       'pixels',
       'golden',
       'screenshot',
+      'mipmap',
       'bundleBytes',
       'durationMs',
       'diagnostics',

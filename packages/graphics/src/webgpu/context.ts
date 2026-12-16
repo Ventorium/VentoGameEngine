@@ -219,11 +219,19 @@ export interface WebGPUTextureDescriptor {
   readonly viewFormats?: readonly string[];
 }
 
-/** `texture.createView()` 描述符（`GPUTextureViewDescriptor` 最小子集）。 */
+/**
+ * `texture.createView()` 描述符（`GPUTextureViewDescriptor` 的 DOM-free 结构镜像）。
+ * 字段与真实 WebGPU 一致：`label` / `format` / `dimension` / `usage` / `aspect` /
+ * `baseMipLevel` / `mipLevelCount` / `baseArrayLayer` / `arrayLayerCount` 全部可选。
+ * 真实 `GPUTexture.createView()` 要求传入普通对象（plain object），调用方必须把对象直接
+ * 传给原生方法（不要把描述符字符串化 / 拆散参数）。
+ */
 export interface WebGPUTextureViewDescriptor {
   readonly label?: string;
   readonly format?: string;
   readonly dimension?: '1d' | '2d' | '2d-array' | 'cube' | 'cube-array' | '3d';
+  /** `GPUTextureUsageFlags`（usage 位掩码，可选；省略时由 WebGPU 默认推导）。 */
+  readonly usage?: number;
   readonly aspect?: 'all' | 'stencil-only' | 'depth-only';
   readonly baseMipLevel?: number;
   readonly mipLevelCount?: number;

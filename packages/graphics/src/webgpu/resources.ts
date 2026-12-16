@@ -49,8 +49,28 @@
  *   `SpriteBatch` 的 WGSL 变体 UV 翻转（`v' = 1 - v`）及 clip.y 翻转配套后，上传纹理
  *   与 RenderTarget colorTexture 采样在两个后端一致。调用方无需自行翻转，也不改变
  *   引擎层 `writeTexture` 的布局校验 / 字节长度语义；
- * - `mipmaps: true` 会创建完整的 `mipLevelCount`，但自动生成 mip 链需要命令编码 /
- *   渲染通道，本切片**不生成** mip 数据（待 G4b-2 实现，不声称已支持）；
+ * - **mipmap 生成（P1 切片）**：`mipmaps: true` 的纹理按完整链分配 `mipLevelCount`，
+ *   原生 usage 在调用方可见 usage 之外自动附加内部所需的 `RENDER_ATTACHMENT` 与
+ *   `TEXTURE_BINDING`（`getTextureInfo().usage` 仍返回调用方请求的引擎可见 usage，不声称
+ *   render-target 能力）。`createTexture` 本身不生成 mip；在 `writeTexture` 完成**完整
+ *   mip0 上传**（`mipLevel === 0 && originX === 0 && originY === 0 && width === mipWidth &&
+ *   height === mipHeight`，与 WebGL2 `generateMipmap` 触发条件一致）后，对 mip 1..N-1
+ *   逐级用内部 blit WGSL（`MIPMAP_BLIT_WGSL`，WGSL 唯一来源，不走引擎 Shader 句柄、不做
+ *   运行时转译）全屏绘制：源 / 目标均为单层 2D view，linear + clamp-to-edge 采样器取
+ *   2×2 平均。内部 shader module / bind group layout / pipeline layout / sampler 懒创建
+ *   并按 `WebGPUResources` 生命周期缓存；渲染管线按 `PixelFormat` 缓存。所有 mip 级放在
+ *   同一个独立 CommandEncoder 的多个 RenderPass 中，一次 `finish()` + 一次
+ *   `queue.submit([commandBuffer])`；不触碰帧状态机 / pending encoder（帧内调用也不会
+ *   打乱帧状态）。内部管线不占 `resourceCount`，也**不是**引擎资源句柄。失败语义：内部
+ *   任一阶段（创建 shader / layout / pipeline / sampler / view / bind group / encoder /
+ *   render pass / finish / submit）抛错或返回空句柄统一包装为
+ *   `EngineError('INTERNAL', { cause, details: { operation: 'mipmap.generate', stage } })`
+ *   （已是 `EngineError` 原样透传），尽量结束已打开的 Pass，不缓存失败对象；mip0 上传
+ *   不回滚，错误抛给调用方（不假装 mip 链已生成）。子区域 / 非 mip0 上传 / `mipmaps:
+ *   false` 不触发生成；`mipmaps: true` 但从未 `writeTexture` 不创建 blit 管线；
+ *   1×1 纹理（只有 mip0）不触发生成。depth / stencil 等非引擎 `PixelFormat` 格式在
+ *   `resolveRenderTargetDescriptor` 即被 `INVALID_ARGUMENT` 拒绝；`mipmaps: true` +
+ *   MSAA 仍按 `INVALID_ARGUMENT` 拒绝；
  * - 深度状态：WebGL2 在 `depthTest: false` 时不进行深度测试且不写深度（无论
  *   `depthMask` 为何），因此 WebGPU 映射为 `depthCompare: 'always'` 且
  *   `depthWriteEnabled: depthTest && depthWrite`，保证跨后端行为一致（ADR-0019 §3）；
@@ -152,6 +172,17 @@ import {
   webgpuMipLevelCount,
   wrapModeToWebGPU,
 } from './formats';
+import {
+  MIPMAP_BLIT_SHADER_LABEL,
+  buildMipmapBlitBindGroupDescriptor,
+  buildMipmapBlitBindGroupLayoutDescriptor,
+  buildMipmapBlitPipelineLayoutDescriptor,
+  buildMipmapBlitRenderPassDescriptor,
+  buildMipmapBlitRenderPipelineDescriptor,
+  buildMipmapBlitSamplerDescriptor,
+  buildMipmapBlitShaderModuleDescriptor,
+  buildMipmapBlitViewDescriptor,
+} from './mipmap-blit';
 import type {
   WebGPUBindGroup,
   WebGPUBindGroupDescriptor,
@@ -170,6 +201,7 @@ import type {
   WebGPUImageDataLayout,
   WebGPUPipelineLayout,
   WebGPUPipelineLayoutDescriptor,
+  WebGPURenderPassEncoder,
   WebGPURenderPipeline,
   WebGPURenderPipelineDescriptor,
   WebGPUSampler,
@@ -222,11 +254,22 @@ interface TextureResource {
   width: number;
   height: number;
   readonly format: PixelFormat;
+  /** 引擎可见（调用方请求）的 usage；不含 mipmap 内部附加的原生 usage 位。 */
   readonly usage: readonly TextureUsage[];
   readonly mipmaps: boolean;
   readonly sampleCount: SampleCount;
+  readonly label?: string;
   /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。destroy / resize 时替换。 */
   view: WebGPUTextureView | null;
+}
+
+/** 内部 mipmap blit 共享资源与按格式缓存的渲染管线（不占引擎资源句柄 / resourceCount）。 */
+interface MipmapBlitCache {
+  readonly shaderModule: WebGPUShaderModule;
+  readonly bindGroupLayout: WebGPUBindGroupLayout;
+  readonly pipelineLayout: WebGPUPipelineLayout;
+  readonly sampler: WebGPUSampler;
+  readonly pipelines: Map<PixelFormat, WebGPURenderPipeline>;
 }
 
 interface SamplerResource {
@@ -508,6 +551,11 @@ export class WebGPUResources {
   private readonly frameUsedBuffers = new Set<BufferHandle>();
   /** 帧内写时复制替换下来的旧原生 Buffer，在帧结束（submit / abort）后释放。 */
   private readonly retiredBuffers: WebGPUBuffer[] = [];
+  /**
+   * 内部 mipmap blit 缓存（懒创建；随 WebGPUResources 生命周期存活，不计入 resourceCount）。
+   * 创建失败时不记录部分 / 失败对象，后续重试可重新创建。
+   */
+  private mipmapBlit: MipmapBlitCache | null = null;
 
   constructor(device: WebGPUDeviceLike, options: WebGPUResourcesOptions = {}) {
     const platformCaps = probeWebGPUPlatformCapabilities(device);
@@ -674,7 +722,13 @@ export class WebGPUResources {
       ...(desc.label === undefined ? {} : { label: desc.label }),
       size: { width: resolved.width, height: resolved.height, depthOrArrayLayers: 1 },
       format: pixelFormatToWebGPUFormat(resolved.colorFormat),
-      usage: textureUsageFlags(usage),
+      // mip 链生成需要把 mip 1..N-1 作为渲染附件写入，并把源 mip 作为采样纹理绑定；
+      // 这两个内部 usage 位不改变引擎可见 usage / getTextureInfo().usage。
+      usage:
+        textureUsageFlags(usage) |
+        (resolved.mipmaps
+          ? WebGPUTextureUsage.RENDER_ATTACHMENT | WebGPUTextureUsage.TEXTURE_BINDING
+          : 0),
       mipLevelCount: webgpuMipLevelCount(resolved.width, resolved.height, resolved.mipmaps),
       sampleCount: resolved.sampleCount,
       dimension: '2d',
@@ -689,6 +743,7 @@ export class WebGPUResources {
       usage: [...usage],
       mipmaps: resolved.mipmaps,
       sampleCount: resolved.sampleCount,
+      ...(desc.label === undefined ? {} : { label: desc.label }),
       view: null,
     }) as TextureHandle;
   }
@@ -1243,8 +1298,189 @@ export class WebGPUResources {
     this.invokeDeviceVoid('queue.writeTexture', () => {
       this.device.queue.writeTexture(destination, payload, dataLayout, size);
     });
-    // 注意：`mipmaps: true` 的自动 mip 链生成需要命令编码 / 渲染通道（G4b-2）；
-    // 本切片只创建完整 mipLevelCount，不在此处生成 mip 数据。
+    // 与 WebGL2 generateMipmap 同一触发语义：只有完整 mip0 上传才生成 mip 链。
+    const isFullMip0Upload =
+      layout.mipLevel === 0 &&
+      layout.originX === 0 &&
+      layout.originY === 0 &&
+      layout.width === layout.mipWidth &&
+      layout.height === layout.mipHeight;
+    if (texture.mipmaps && isFullMip0Upload) {
+      this.generateMipmaps(texture);
+    }
+  }
+
+  // ── 内部 mipmap 生成（P1 切片） ──────────────────────
+
+  private ensureMipmapBlitCache(): MipmapBlitCache {
+    if (this.mipmapBlit !== null) {
+      return this.mipmapBlit;
+    }
+    // 共享对象全部成功后才写入缓存；失败时丢弃已创建的部分对象（原生对象无 destroy）。
+    const shaderModule = this.invokeMipmapStageHandle('createShaderModule', () =>
+      this.device.createShaderModule(buildMipmapBlitShaderModuleDescriptor()),
+    );
+    const bindGroupLayout = this.invokeMipmapStageHandle('createBindGroupLayout', () =>
+      this.device.createBindGroupLayout(buildMipmapBlitBindGroupLayoutDescriptor()),
+    );
+    const pipelineLayout = this.invokeMipmapStageHandle('createPipelineLayout', () =>
+      this.device.createPipelineLayout(buildMipmapBlitPipelineLayoutDescriptor(bindGroupLayout)),
+    );
+    const sampler = this.invokeMipmapStageHandle('createSampler', () =>
+      this.device.createSampler(buildMipmapBlitSamplerDescriptor()),
+    );
+    const cache: MipmapBlitCache = {
+      shaderModule,
+      bindGroupLayout,
+      pipelineLayout,
+      sampler,
+      pipelines: new Map<PixelFormat, WebGPURenderPipeline>(),
+    };
+    this.mipmapBlit = cache;
+    return cache;
+  }
+
+  private ensureMipmapBlitPipeline(
+    cache: MipmapBlitCache,
+    format: PixelFormat,
+  ): WebGPURenderPipeline {
+    const existing = cache.pipelines.get(format);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const created = this.invokeMipmapStageHandle('createRenderPipeline', () =>
+      this.device.createRenderPipeline(
+        buildMipmapBlitRenderPipelineDescriptor({
+          module: cache.shaderModule,
+          layout: cache.pipelineLayout,
+          format,
+          label: `${MIPMAP_BLIT_SHADER_LABEL}:${pixelFormatToWebGPUFormat(format)}`,
+        }),
+      ),
+    );
+    const thenable = created as unknown as { readonly then?: unknown };
+    if (typeof thenable.then === 'function') {
+      throw new EngineError(
+        'INTERNAL',
+        'WebGPU mipmap 生成 createRenderPipeline 返回了异步 Promise，当前同步路径无法使用',
+        {
+          details: { operation: 'mipmap.generate', stage: 'createRenderPipeline' },
+          hint: '内部 blit 管线要求同步 createRenderPipeline；检查适配器是否把异步管线方法误接到 createRenderPipeline',
+        },
+      );
+    }
+    // 仅缓存成功的管线；失败对象不会被记录，重试会重新创建。
+    cache.pipelines.set(format, created);
+    return created;
+  }
+
+  /**
+   * 把纹理 mip 0 逐级 blit 到 mip 1..N-1。
+   *
+   * mip0 已由 `queue.writeTexture` 入队；这里创建独立 CommandEncoder（不改动帧状态 /
+   * pending encoder），所有 mip 级渲染通道放在同一 encoder 中，一次 finish + submit。
+   */
+  private generateMipmaps(texture: TextureResource): void {
+    const levels = webgpuMipLevelCount(texture.width, texture.height, true);
+    if (levels <= 1) {
+      return;
+    }
+    const cache = this.ensureMipmapBlitCache();
+    const pipeline = this.ensureMipmapBlitPipeline(cache, texture.format);
+    const native = texture.native;
+    const createView = native.createView;
+    const baseLabel =
+      texture.label === undefined
+        ? MIPMAP_BLIT_SHADER_LABEL
+        : `${texture.label}:mipmap-blit`;
+    if (typeof createView !== 'function') {
+      throw new EngineError(
+        'INTERNAL',
+        `WebGPU mipmap 生成 createView 失败：纹理缺少 createView()`,
+        {
+          details: { operation: 'mipmap.generate', stage: 'createView' },
+          hint: '适配器必须把真实 GPUTexture.createView() 桥接到 WebGPU 纹理句柄的 createView 方法上',
+        },
+      );
+    }
+    const encoder = this.invokeMipmapStageHandle('createCommandEncoder', () =>
+      this.device.createCommandEncoder({ label: `${baseLabel}:encoder` }),
+    );
+    let openPass: WebGPURenderPassEncoder | null = null;
+    try {
+      for (let level = 0; level < levels - 1; level += 1) {
+        const sourceView = this.invokeMipmapStageHandle('createView', () =>
+          createView.call(native, buildMipmapBlitViewDescriptor(level, `${baseLabel}:view:${level}`)),
+        );
+        const targetView = this.invokeMipmapStageHandle('createView', () =>
+          createView.call(
+            native,
+            buildMipmapBlitViewDescriptor(level + 1, `${baseLabel}:view:${level + 1}`),
+          ),
+        );
+        const bindGroup = this.invokeMipmapStageHandle('createBindGroup', () =>
+          this.device.createBindGroup(
+            buildMipmapBlitBindGroupDescriptor({
+              label: `${baseLabel}:bind-group:${level}`,
+              layout: cache.bindGroupLayout,
+              sourceView,
+              sampler: cache.sampler,
+            }),
+          ),
+        );
+        const pass = this.invokeMipmapStageHandle('beginRenderPass', () =>
+          encoder.beginRenderPass(
+            buildMipmapBlitRenderPassDescriptor({
+              targetView,
+              label: `${baseLabel}:${level}->${level + 1}`,
+            }),
+          ),
+        );
+        openPass = pass;
+        this.invokeMipmapStage('setPipeline', () => pass.setPipeline(pipeline));
+        this.invokeMipmapStage('setBindGroup', () => pass.setBindGroup(0, bindGroup));
+        this.invokeMipmapStage('draw', () => pass.draw(3, 1, 0, 0));
+        this.invokeMipmapStage('pass.end', () => pass.end());
+        openPass = null;
+      }
+      const commandBuffer = this.invokeMipmapStageHandle('finish', () => encoder.finish());
+      this.invokeMipmapStage('submit', () => this.device.queue.submit([commandBuffer]));
+    } catch (error) {
+      if (openPass !== null) {
+        try {
+          openPass.end();
+        } catch {
+          // 清理已打开的 Pass 失败不覆盖原始错误；encoder 随后丢弃，不 submit。
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** 内部 mipmap 阶段调用：非 EngineError 包装 INTERNAL 并保留 cause / operation / stage。 */
+  private invokeMipmapStage<T>(stage: string, action: () => T): T {
+    try {
+      return action();
+    } catch (error) {
+      if (error instanceof EngineError) throw error;
+      throw new EngineError('INTERNAL', `WebGPU mipmap 生成 ${stage} 调用失败`, {
+        cause: error,
+        details: { operation: 'mipmap.generate', stage },
+        hint: '确认 WebGPU 设备 / 队列状态与适配器实现；mip0 已上传，mip 链可能不完整',
+      });
+    }
+  }
+
+  /** 同 `invokeMipmapStage`，并拒绝 null / undefined 句柄返回值。 */
+  private invokeMipmapStageHandle<T>(stage: string, action: () => T): T {
+    const result = this.invokeMipmapStage(stage, action);
+    if (result === null || result === undefined) {
+      throw new EngineError('INTERNAL', `WebGPU mipmap 生成 ${stage} 返回空句柄`, {
+        details: { operation: 'mipmap.generate', stage },
+        hint: 'WebGPU 设备 / 纹理创建方法必须返回有效句柄；检查适配器实现或设备是否已丢失',
+      });
+    }
+    return result;
   }
 
   // ── 销毁 ─────────────────────────────────────────────
@@ -1465,6 +1701,7 @@ export class WebGPUResources {
       usage: ['render-target', 'sampled'],
       mipmaps: descriptor.mipmaps,
       sampleCount: descriptor.sampleCount,
+      ...(descriptor.label === undefined ? {} : { label: descriptor.label }),
       view,
     }) as TextureHandle;
   }

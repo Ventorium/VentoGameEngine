@@ -127,6 +127,77 @@ function makeImage(): Record<string, unknown> {
   return { width: 320, height: 180, bytes: 230400, hash: '9551f4fcf4fb7280' };
 }
 
+function makeMipmapWgsl(): Record<string, unknown> {
+  return {
+    source: 'assets/shaders/mipmap-blit.wgsl',
+    define: '__VENTO_MIPMAP_BLIT_WGSL__',
+    injected: true,
+    bytes: 3600,
+    charLength: 3500,
+    hash: 'mipmaphash',
+    hasVertexEntryPoint: true,
+    hasFragmentEntryPoint: true,
+  };
+}
+
+function makeMipmap(): Record<string, unknown> {
+  const quadrants = [
+    [32, 0, 0, 255],
+    [96, 64, 0, 255],
+    [160, 128, 64, 255],
+    [224, 192, 128, 255],
+  ];
+  const average = [128, 96, 48, 255];
+  return {
+    wgsl: makeMipmapWgsl(),
+    texture: {
+      width: 4,
+      height: 4,
+      format: 'rgba8unorm',
+      mipLevelCount: 3,
+      usage: 23,
+      usageFlags: ['RENDER_ATTACHMENT', 'TEXTURE_BINDING', 'COPY_SRC', 'COPY_DST'],
+      sourceLayout: 'top-down-physical-raw',
+    },
+    pipeline: {
+      shaderModule: true,
+      bindGroupLayout: true,
+      pipelineLayout: true,
+      sampler: true,
+      renderPipeline: true,
+      texture: true,
+      bindGroups: 2,
+      renderPasses: 2,
+      commandBuffersSubmitted: 2,
+    },
+    passes: [
+      { level: 0, sourceMip: 0, targetMip: 1, drawVertices: 3, targetWidth: 2, targetHeight: 2 },
+      { level: 1, sourceMip: 1, targetMip: 2, drawVertices: 3, targetWidth: 1, targetHeight: 1 },
+    ],
+    mip1: {
+      width: 2,
+      height: 2,
+      order: ['top-left', 'top-right', 'bottom-left', 'bottom-right'],
+      pixels: quadrants,
+      expected: quadrants,
+      matches: true,
+      maxChannelDelta: 0,
+    },
+    mip2: {
+      width: 1,
+      height: 1,
+      pixel: average,
+      expected: average,
+      matches: true,
+      maxChannelDelta: 0,
+    },
+    noMirror: true,
+    readback: { bytesPerRow: 256, stagingBytes: 768, mapped: true, bytes: 768 },
+    validation: { pushed: true, popped: true, error: null, popError: null },
+    error: null,
+  };
+}
+
 function makePage(): Record<string, unknown> {
   const comparisons: Record<string, unknown> = {};
   for (const key of COMPARISON_KEYS) comparisons[key] = makeComparison();
@@ -154,6 +225,7 @@ function makePage(): Record<string, unknown> {
         entryPoints: ['vs_main', 'fs_main'],
       },
       glsl: { vertexBytes: 1096, fragmentBytes: 630 },
+      mipmapWgsl: makeMipmapWgsl(),
     },
     device: { webgpu: {}, webgl2: {} },
     webgl2: { renderer: 'WebKit WebGL', version: 'WebGL 2.0 (OpenGL ES 3.0 Chromium)', contextLost: false },
@@ -185,6 +257,7 @@ function makePage(): Record<string, unknown> {
         finalOffscreen: { passed: true },
       },
     },
+    mipmap: makeMipmap(),
     screenshot: {
       bytes: 230663,
       width: 320,
@@ -226,9 +299,16 @@ function makeReport(): Record<string, unknown> {
     pixels: structuredClone(page['pixels']),
     golden: structuredClone(page['golden']),
     screenshot: structuredClone(page['screenshot']),
+    mipmap: structuredClone(page['mipmap']),
     bundleBytes: 402644,
     durationMs: 1234,
-    diagnostics: { consoleLines: [], exceptions: [], page: structuredClone(page['diagnostics']) },
+    diagnostics: {
+      consoleLines: [],
+      exceptions: [],
+      page: structuredClone(page['diagnostics']),
+      wgslAssetHashMatch: true,
+      mipmapWgslAssetHashMatch: true,
+    },
     page: structuredClone(page),
   };
 }
@@ -340,14 +420,20 @@ describe('web-gpu-demo 静态契约 — 无手写 GLSL / WGSL / 运行时转译 
     const run = read(RUN_TS);
     expect(main).toContain('__VENTO_SPRITE_WGSL__');
     expect(main).toContain('__VENTO_SPRITE_SHADER__');
+    expect(main).toContain('__VENTO_MIPMAP_BLIT_WGSL__');
     expect(main).toContain('spriteBatchShaderFromWgsl');
     expect(main).toContain('spriteBatchShaderFromGenerated');
     expect(main).toContain('loadNagaShaderMeta');
+    expect(main).toContain('buildMipmapBlitShaderModuleDescriptor');
+    expect(main).toContain('executeRawMipmapBlit');
 
     expect(run).toContain('__VENTO_SPRITE_WGSL__');
     expect(run).toContain('__VENTO_SPRITE_SHADER__');
+    expect(run).toContain('__VENTO_MIPMAP_BLIT_WGSL__');
     expect(run).toContain("SPRITE_WGSL_FILE = 'sprite-batch.wgsl'");
+    expect(run).toContain("MIPMAP_BLIT_WGSL_FILE = 'mipmap-blit.wgsl'");
     expect(run).toContain("'sprite-batch.wgsl'");
+    expect(run).toContain('mipmapWgslSource');
     expect(run).toContain("'assets', 'shaders'");
     expect(run).toContain('buildEngineShaders');
     expect(run).toContain('define:');
@@ -472,8 +558,10 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
     expect(run).toContain("sprite-batch.fragment.webgl2.glsl");
     expect(run).toContain("sprite-batch.webgl2.meta.json");
     expect(run).toContain("sprite-batch.wgsl");
+    expect(run).toContain('mipmap-blit.wgsl');
     expect(run).toContain('buildEngineShaders({ outputDir: shaderDir, verbose: false })');
     expect(run).toContain('wgslAssetHashMatch');
+    expect(run).toContain('mipmapWgslAssetHashMatch');
     expect(run).not.toContain('dist/shaders');
   });
 
@@ -555,6 +643,15 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
       'getState',
       'finalize',
       'BrowserGlobalScope',
+      '__VENTO_MIPMAP_BLIT_WGSL__',
+      'buildMipmapBlitShaderModuleDescriptor',
+      'buildMipmapBlitRenderPipelineDescriptor',
+      'executeRawMipmapBlit',
+      'copyTextureToBuffer',
+      'shader.mipmap-blit-injected-asset',
+      'mipmap-blit.raw-real-webgpu',
+      'mipmap-blit.mip-pixels',
+      'mipmapWgsl',
     ]) {
       expect(main).toContain(marker);
     }
@@ -569,7 +666,8 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
     for (const doc of [exampleReadme, spikeReadme]) {
       expect(doc).toContain('2026-12-16');
       expect(doc).toMatch(/等级 2|level 2/i);
-      expect(doc).toContain('23/23');
+      expect(doc).toContain('26/26');
+      expect(doc).toContain('原有 23 项');
       expect(doc).toContain('9551f4fcf4fb7280');
       expect(doc).toMatch(/mismatchPixels[^\n]*0|0 mismatch/);
       expect(doc).toContain('微信');
@@ -579,6 +677,10 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
       expect(doc).toContain('clip.y');
       expect(doc).toContain('writeTexture');
       expect(doc).toContain('origin.y');
+      expect(doc).toContain('mipmap-blit.wgsl');
+      expect(doc).toContain('__VENTO_MIPMAP_BLIT_WGSL__');
+      expect(doc).toContain('mipmapWgslAssetHashMatch');
+      expect(doc).toContain('mipmapWgsl');
     }
     expect(spikeReadme).toContain('未覆盖范围');
     expect(spikeReadme).toContain('## JSON 报告字段');
@@ -593,6 +695,7 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
       'pixels',
       'golden',
       'screenshot',
+      'mipmap',
       'bundleBytes',
       'durationMs',
       'diagnostics',
@@ -613,6 +716,11 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
       '写时复制',
       'queue.writeBuffer',
       '原生句柄',
+      '__VENTO_MIPMAP_BLIT_WGSL__',
+      'mipmap-blit.raw-real-webgpu',
+      'mipmap-blit.mip-pixels',
+      'mipmapWgslAssetHashMatch',
+      'copyTextureToBuffer',
     ]) {
       expect(spikeReadme).toContain(token);
     }
@@ -820,6 +928,29 @@ describe('web-gpu-demo — validateWebGPU2DDemoResult 正负例', () => {
       record(record(page['diagnostics'])['screenReadbackProbe'])['attempted'] = false;
     }, 'screenReadbackProbe.attempted must be true');
   });
+  test('页面结果负例：mipmap / mipmapWgsl 校验', () => {
+    expectInvalidPage((page) => {
+      record(page['mipmap'])['pipeline'] = {
+        ...record(record(page['mipmap'])['pipeline']),
+        renderPasses: 1,
+      };
+    }, 'pipeline.renderPasses must be 2');
+    expectInvalidPage((page) => {
+      record(record(page['mipmap'])['mip1'])['matches'] = false;
+    }, 'mip1.matches must be true');
+    expectInvalidPage((page) => {
+      record(record(page['mipmap'])['validation'])['error'] = 'validation boom';
+    }, 'validation must be a clean');
+    expectInvalidPage((page) => {
+      record(page['mipmap'])['noMirror'] = false;
+    }, 'noMirror must be true');
+    expectInvalidPage((page) => {
+      record(record(page['shader'])['mipmapWgsl'])['hash'] = '';
+    }, 'mipmapWgsl.hash');
+    expectInvalidPage((page) => {
+      delete page['mipmap'];
+    }, '.page.mipmap must be an object');
+  });
 });
 
 describe('web-gpu-demo — validateWebGPU2DDemoReport 正负例', () => {
@@ -940,5 +1071,20 @@ describe('web-gpu-demo — validateWebGPU2DDemoReport 正负例', () => {
     expectInvalidReport((report) => {
       report['shaderArtifacts'] = { allPresent: false, wgsl: { hash: '' } };
     }, 'shaderArtifacts');
+    expectInvalidReport((report) => {
+      report['shaderArtifacts'] = {
+        allPresent: true,
+        wgsl: { bytes: 1319, hash: '01d80a64' },
+      };
+    }, 'shaderArtifacts.mipmapWgsl');
+    expectInvalidReport((report) => {
+      record(report['diagnostics'])['mipmapWgslAssetHashMatch'] = false;
+    }, 'mipmapWgslAssetHashMatch must be true');
+    expectInvalidReport((report) => {
+      record(report['mipmap'])['mip2'] = {
+        ...record(record(report['mipmap'])['mip2']),
+        matches: false,
+      };
+    }, 'mip2.matches must be true');
   });
 });

@@ -28,7 +28,9 @@
  *   `bufferUnmap` / `copyTextureToBuffer` 设为 false 模拟适配器缺少边界方法；
  * - 可配置失败：`failNext(kind, error)` 让下一次对应操作抛错（`buffer-map` 让 `mapAsync`
  *   返回 rejected Promise；`copy-texture-to-buffer` / `buffer-mapped-range` / `buffer-unmap`
- *   分别注入拷贝 / 读取映射 / 解除映射失败）、`failOn(kind, error)` 让对应操作持续抛错；
+ *   分别注入拷贝 / 读取映射 / 解除映射失败；`render-pass-set-pipeline` /
+ *   `render-pass-set-bind-group` / `render-pass-draw` 分别注入 RenderPassEncoder 对应方法
+ *   失败）、`failOn(kind, error)` 让对应操作持续抛错；
  *   构造选项 `failures` 可直接配置持续失败；
  * - 创建方法只返回带品牌字段的不透明句柄 / 最小 stub 编码器，不校验描述符、不模拟 GPU
  *   资源状态；需要真实语义的测试应基于真实设备（证据等级 2+）。
@@ -106,6 +108,9 @@ export type FakeWebGPUFailureKind =
   | 'command-encoder'
   | 'command-buffer'
   | 'render-pass'
+  | 'render-pass-set-pipeline'
+  | 'render-pass-set-bind-group'
+  | 'render-pass-draw'
   | 'render-pass-end'
   | 'submit'
   | 'buffer-map'
@@ -817,9 +822,11 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
     pass = {
       __webgpuObjectKind: 'render-pass-encoder',
       setPipeline: (pipeline): void => {
+        this.maybeFail('render-pass-set-pipeline');
         record('setPipeline', [pipeline]);
       },
       setBindGroup: (index, bindGroup, dynamicOffsets): void => {
+        this.maybeFail('render-pass-set-bind-group');
         record(
           'setBindGroup',
           dynamicOffsets === undefined ? [index, bindGroup] : [index, bindGroup, dynamicOffsets],
@@ -838,6 +845,7 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
         record('setScissorRect', [x, y, width, height]);
       },
       draw: (vertexCount, instanceCount, firstVertex, firstInstance): void => {
+        this.maybeFail('render-pass-draw');
         record('draw', [vertexCount, instanceCount, firstVertex, firstInstance]);
       },
       drawIndexed: (

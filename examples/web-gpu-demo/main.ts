@@ -15,11 +15,21 @@
  *
  * This file is browser glue (example, not packages/**): structural browser types live on
  * globalThis because the tsconfig lib has no DOM. No shader source is written here; the WGSL
- * asset and generated GLSL + meta are injected at bundle time via __VENTO_SPRITE_SHADER__ and
- * __VENTO_SPRITE_WGSL__.
+ * assets and generated GLSL + meta are injected at bundle time via __VENTO_SPRITE_SHADER__,
+ * __VENTO_SPRITE_WGSL__ and __VENTO_MIPMAP_BLIT_WGSL__. The raw WebGPU path verifies the
+ * generated mipmap-blit asset + shared descriptor builders on the real GPUDevice without
+ * going through WebGPUResources (engine wiring is covered by fake-device tests).
  */
 
 import {
+  buildMipmapBlitBindGroupDescriptor,
+  buildMipmapBlitBindGroupLayoutDescriptor,
+  buildMipmapBlitPipelineLayoutDescriptor,
+  buildMipmapBlitRenderPassDescriptor,
+  buildMipmapBlitRenderPipelineDescriptor,
+  buildMipmapBlitSamplerDescriptor,
+  buildMipmapBlitShaderModuleDescriptor,
+  buildMipmapBlitViewDescriptor,
   captureScreenshotAsync,
   compareRgbaImages,
   hashRgbaImage,
@@ -27,6 +37,8 @@ import {
   RenderGraph,
   WebGL2GraphicsDevice,
   WebGPUDevice,
+  WebGPUBufferUsage,
+  WebGPUMapMode,
   WebGPUTextureUsage,
   type GraphicsDevice,
   type ReadPixelsResult,
@@ -35,9 +47,15 @@ import {
   type RenderTarget,
   type TextureHandle,
   type WebGL2Context,
+  type WebGPUBindGroupLayout,
+  type WebGPUBuffer,
   type WebGPUDeviceLike,
+  type WebGPUPipelineLayout,
+  type WebGPUSampler,
   type WebGPUScreenProvider,
+  type WebGPUShaderModule,
   type WebGPUTexture,
+  type WebGPUTextureView,
 } from '@ventogame/graphics';
 import {
   OrthographicCamera2D,
@@ -58,6 +76,7 @@ interface SpriteShaderBundleLike {
 
 declare const __VENTO_SPRITE_SHADER__: SpriteShaderBundleLike;
 declare const __VENTO_SPRITE_WGSL__: string;
+declare const __VENTO_MIPMAP_BLIT_WGSL__: string;
 
 // ── Structural browser types (tsconfig lib is ES2022, no DOM) ─────────────────
 
@@ -853,6 +872,539 @@ function waitMs(ms: number): Promise<void> {
   });
 }
 
+// ── Raw WebGPU mipmap-blit verification (real device, no WebGPUResources) ────
+
+const RAW_MIPMAP_SIZE = 4;
+const RAW_MIPMAP_MIP_LEVELS = 3;
+const RAW_MIPMAP_BYTES_PER_ROW = 256;
+const RAW_MIPMAP_STAGING_BYTES = RAW_MIPMAP_BYTES_PER_ROW * 3;
+const RAW_MIPMAP_MIP1_OFFSET = 0;
+const RAW_MIPMAP_MIP2_OFFSET = RAW_MIPMAP_BYTES_PER_ROW * 2;
+const RAW_MIPMAP_TOLERANCE = 1;
+
+// Quadrant colors are multiples of 4 per channel so 2x2 averages stay exact 8-bit values.
+const RAW_MIPMAP_TOP_LEFT: Rgba = [32, 0, 0, 255];
+const RAW_MIPMAP_TOP_RIGHT: Rgba = [96, 64, 0, 255];
+const RAW_MIPMAP_BOTTOM_LEFT: Rgba = [160, 128, 64, 255];
+const RAW_MIPMAP_BOTTOM_RIGHT: Rgba = [224, 192, 128, 255];
+const RAW_MIPMAP_AVERAGE: Rgba = [128, 96, 48, 255];
+const RAW_MIPMAP_MIP1_EXPECTED: readonly Rgba[] = [
+  RAW_MIPMAP_TOP_LEFT,
+  RAW_MIPMAP_TOP_RIGHT,
+  RAW_MIPMAP_BOTTOM_LEFT,
+  RAW_MIPMAP_BOTTOM_RIGHT,
+];
+const RAW_MIPMAP_MIP1_ORDER = ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const;
+
+interface InjectedMipmapWgslInfo {
+  readonly source: string;
+  readonly define: string;
+  readonly injected: boolean;
+  readonly bytes: number;
+  readonly charLength: number;
+  readonly hash: string;
+  readonly hasVertexEntryPoint: boolean;
+  readonly hasFragmentEntryPoint: boolean;
+}
+
+interface RawMipmapPipelineInfo {
+  readonly shaderModule: boolean;
+  readonly bindGroupLayout: boolean;
+  readonly pipelineLayout: boolean;
+  readonly sampler: boolean;
+  readonly renderPipeline: boolean;
+  readonly texture: boolean;
+  readonly bindGroups: number;
+  readonly renderPasses: number;
+  readonly commandBuffersSubmitted: number;
+}
+
+interface RawMipmapPassInfo {
+  readonly level: number;
+  readonly sourceMip: number;
+  readonly targetMip: number;
+  readonly drawVertices: number;
+  readonly targetWidth: number;
+  readonly targetHeight: number;
+}
+
+interface RawMipmapMip1Info {
+  readonly width: number;
+  readonly height: number;
+  readonly order: readonly string[];
+  readonly pixels: readonly (Rgba | null)[];
+  readonly expected: readonly Rgba[];
+  readonly matches: boolean;
+  readonly maxChannelDelta: number | null;
+}
+
+interface RawMipmapMip2Info {
+  readonly width: number;
+  readonly height: number;
+  readonly pixel: Rgba | null;
+  readonly expected: Rgba;
+  readonly matches: boolean;
+  readonly maxChannelDelta: number | null;
+}
+
+interface RawMipmapValidationInfo {
+  readonly pushed: boolean;
+  readonly popped: boolean;
+  readonly error: string | null;
+  readonly popError: string | null;
+}
+
+interface RawMipmapBlitResult {
+  readonly wgsl: InjectedMipmapWgslInfo;
+  readonly texture: {
+    readonly width: number;
+    readonly height: number;
+    readonly format: string;
+    readonly mipLevelCount: number;
+    readonly usage: number;
+    readonly usageFlags: readonly string[];
+    readonly sourceLayout: string;
+  };
+  readonly pipeline: RawMipmapPipelineInfo;
+  readonly passes: readonly RawMipmapPassInfo[];
+  readonly mip1: RawMipmapMip1Info;
+  readonly mip2: RawMipmapMip2Info;
+  readonly noMirror: boolean;
+  readonly readback: {
+    readonly bytesPerRow: number;
+    readonly stagingBytes: number;
+    readonly mapped: boolean;
+    readonly bytes: number;
+  };
+  readonly validation: RawMipmapValidationInfo;
+  readonly error: string | null;
+}
+
+function requireRawHandle<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) {
+    throw new Error(`${what} returned null`);
+  }
+  return value;
+}
+
+function describeInjectedMipmapWgsl(wgslSource: string): InjectedMipmapWgslInfo {
+  const injected = typeof wgslSource === 'string' && wgslSource.length > 0;
+  return {
+    source: 'assets/shaders/mipmap-blit.wgsl',
+    define: '__VENTO_MIPMAP_BLIT_WGSL__',
+    injected,
+    bytes: injected ? utf8ByteLength(wgslSource) : 0,
+    charLength: injected ? wgslSource.length : 0,
+    hash: injected ? hashText(wgslSource) : '',
+    hasVertexEntryPoint: injected && wgslSource.includes('vs_main'),
+    hasFragmentEntryPoint: injected && wgslSource.includes('fs_main'),
+  };
+}
+
+function buildRawMipmapSourceData(): Uint8Array {
+  const data = new Uint8Array(RAW_MIPMAP_SIZE * RAW_MIPMAP_SIZE * 4);
+  for (let y = 0; y < RAW_MIPMAP_SIZE; y += 1) {
+    for (let x = 0; x < RAW_MIPMAP_SIZE; x += 1) {
+      const color = y < 2 ? (x < 2 ? RAW_MIPMAP_TOP_LEFT : RAW_MIPMAP_TOP_RIGHT) : x < 2 ? RAW_MIPMAP_BOTTOM_LEFT : RAW_MIPMAP_BOTTOM_RIGHT;
+      const offset = (y * RAW_MIPMAP_SIZE + x) * 4;
+      data[offset] = color[0];
+      data[offset + 1] = color[1];
+      data[offset + 2] = color[2];
+      data[offset + 3] = color[3];
+    }
+  }
+  return data;
+}
+
+function readMappedRgba(
+  bytes: Uint8Array,
+  baseOffset: number,
+  x: number,
+  y: number,
+  bytesPerRow: number,
+): Rgba | null {
+  const offset = baseOffset + y * bytesPerRow + x * 4;
+  if (offset < 0 || offset + 3 >= bytes.length) return null;
+  return [bytes[offset] ?? 0, bytes[offset + 1] ?? 0, bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0];
+}
+
+function rgbaChannelDelta(actual: Rgba | null, expected: Rgba): number | null {
+  if (actual === null) return null;
+  let max = 0;
+  for (let channel = 0; channel < 4; channel += 1) {
+    max = Math.max(max, Math.abs((actual[channel] ?? 0) - (expected[channel] ?? 0)));
+  }
+  return max;
+}
+
+function maxPixelChannelDelta(
+  actual: readonly (Rgba | null)[],
+  expected: readonly Rgba[],
+): number | null {
+  let max: number | null = null;
+  for (let index = 0; index < expected.length; index += 1) {
+    const delta = rgbaChannelDelta(actual[index] ?? null, expected[index] ?? [0, 0, 0, 0]);
+    if (delta === null) continue;
+    max = max === null ? delta : Math.max(max, delta);
+  }
+  return max;
+}
+
+function scopedErrorMessage(error: RawGpuErrorLike | null | undefined): string | null {
+  if (error === null || error === undefined) return null;
+  if (typeof error.message === 'string' && error.message.length > 0) return error.message;
+  return errorMessage(error);
+}
+
+async function executeRawMipmapBlit(
+  raw: RawGpuDeviceLike,
+  wgslSource: string,
+): Promise<RawMipmapBlitResult> {
+  const gpu = raw as unknown as WebGPUDeviceLike;
+  const wgsl = describeInjectedMipmapWgsl(wgslSource);
+  const pipelineInfo = {
+    shaderModule: false,
+    bindGroupLayout: false,
+    pipelineLayout: false,
+    sampler: false,
+    renderPipeline: false,
+    texture: false,
+    bindGroups: 0,
+    renderPasses: 0,
+    commandBuffersSubmitted: 0,
+  };
+  const passRecords: RawMipmapPassInfo[] = [];
+  let validation: RawMipmapValidationInfo = {
+    pushed: false,
+    popped: false,
+    error: null,
+    popError: null,
+  };
+  let readbackMapped = false;
+  let readbackBytes = 0;
+  let mip1Pixels: (Rgba | null)[] = [null, null, null, null];
+  let mip2Pixel: Rgba | null = null;
+  let error: string | null = null;
+  let staging: WebGPUBuffer | null = null;
+  let texture: WebGPUTexture | null = null;
+  let bufferMapped = false;
+  const canScope =
+    typeof raw.pushErrorScope === 'function' && typeof raw.popErrorScope === 'function';
+  if (canScope) {
+    raw.pushErrorScope!('validation');
+    validation = { ...validation, pushed: true };
+  }
+  try {
+    if (!wgsl.injected) {
+      throw new Error('__VENTO_MIPMAP_BLIT_WGSL__ define is missing or empty');
+    }
+    // Raw device methods are called directly on the native GPUDevice / queue / encoder objects.
+    const shaderModule = requireRawHandle<WebGPUShaderModule>(
+      gpu.createShaderModule(buildMipmapBlitShaderModuleDescriptor(wgslSource)),
+      'createShaderModule',
+    );
+    pipelineInfo.shaderModule = true;
+    const bindGroupLayout = requireRawHandle<WebGPUBindGroupLayout>(
+      gpu.createBindGroupLayout(buildMipmapBlitBindGroupLayoutDescriptor()),
+      'createBindGroupLayout',
+    );
+    pipelineInfo.bindGroupLayout = true;
+    const pipelineLayout = requireRawHandle<WebGPUPipelineLayout>(
+      gpu.createPipelineLayout(buildMipmapBlitPipelineLayoutDescriptor(bindGroupLayout)),
+      'createPipelineLayout',
+    );
+    pipelineInfo.pipelineLayout = true;
+    const sampler = requireRawHandle<WebGPUSampler>(
+      gpu.createSampler(buildMipmapBlitSamplerDescriptor()),
+      'createSampler',
+    );
+    pipelineInfo.sampler = true;
+    const pipeline = requireRawHandle(
+      gpu.createRenderPipeline(
+        buildMipmapBlitRenderPipelineDescriptor({
+          module: shaderModule,
+          layout: pipelineLayout,
+          format: 'RGBA8',
+          label: 'mipmap-blit-raw:rgba8unorm',
+        }),
+      ),
+      'createRenderPipeline',
+    );
+    pipelineInfo.renderPipeline = true;
+
+    const textureUsage =
+      WebGPUTextureUsage.RENDER_ATTACHMENT |
+      WebGPUTextureUsage.TEXTURE_BINDING |
+      WebGPUTextureUsage.COPY_SRC |
+      WebGPUTextureUsage.COPY_DST;
+    texture = requireRawHandle(
+      gpu.createTexture({
+        label: 'mipmap-blit-raw:4x4',
+        size: { width: RAW_MIPMAP_SIZE, height: RAW_MIPMAP_SIZE, depthOrArrayLayers: 1 },
+        format: 'rgba8unorm',
+        usage: textureUsage,
+        mipLevelCount: RAW_MIPMAP_MIP_LEVELS,
+        sampleCount: 1,
+        dimension: '2d',
+      }),
+      'createTexture',
+    );
+    pipelineInfo.texture = true;
+
+    // Raw queue upload uses physical top-down rows (row 0 = top of the texture, no engine row flip).
+    gpu.queue.writeTexture(
+      { texture, mipLevel: 0, origin: [0, 0, 0] },
+      buildRawMipmapSourceData(),
+      { offset: 0, bytesPerRow: RAW_MIPMAP_SIZE * 4, rowsPerImage: RAW_MIPMAP_SIZE },
+      { width: RAW_MIPMAP_SIZE, height: RAW_MIPMAP_SIZE, depthOrArrayLayers: 1 },
+    );
+
+    const createView = texture.createView;
+    if (typeof createView !== 'function') throw new Error('raw texture.createView is unavailable');
+    const views: WebGPUTextureView[] = [];
+    for (let level = 0; level < RAW_MIPMAP_MIP_LEVELS; level += 1) {
+      const view = createView.call(
+        texture,
+        buildMipmapBlitViewDescriptor(level, `mipmap-blit-raw:view:${level}`),
+      ) as WebGPUTextureView | null;
+      if (view === null || view === undefined) {
+        throw new Error(`raw createView(${level}) returned null`);
+      }
+      views.push(view);
+    }
+    const view0 = views[0]!;
+    const view1 = views[1]!;
+    const view2 = views[2]!;
+
+    const bindGroup0 = requireRawHandle(
+      gpu.createBindGroup(
+        buildMipmapBlitBindGroupDescriptor({
+          label: 'mipmap-blit-raw:bind-group:0',
+          layout: bindGroupLayout,
+          sourceView: view0,
+          sampler,
+        }),
+      ),
+      'createBindGroup(0)',
+    );
+    const bindGroup1 = requireRawHandle(
+      gpu.createBindGroup(
+        buildMipmapBlitBindGroupDescriptor({
+          label: 'mipmap-blit-raw:bind-group:1',
+          layout: bindGroupLayout,
+          sourceView: view1,
+          sampler,
+        }),
+      ),
+      'createBindGroup(1)',
+    );
+    pipelineInfo.bindGroups = 2;
+
+    const encoder = gpu.createCommandEncoder({ label: 'mipmap-blit-raw:generate' });
+    const pass0 = encoder.beginRenderPass(
+      buildMipmapBlitRenderPassDescriptor({
+        label: 'mipmap-blit-raw:0->1',
+        targetView: view1,
+      }),
+    );
+    pass0.setPipeline(pipeline);
+    pass0.setBindGroup(0, bindGroup0);
+    pass0.draw(3, 1, 0, 0);
+    pass0.end();
+    pipelineInfo.renderPasses += 1;
+    passRecords.push({
+      level: 0,
+      sourceMip: 0,
+      targetMip: 1,
+      drawVertices: 3,
+      targetWidth: 2,
+      targetHeight: 2,
+    });
+    const pass1 = encoder.beginRenderPass(
+      buildMipmapBlitRenderPassDescriptor({
+        label: 'mipmap-blit-raw:1->2',
+        targetView: view2,
+      }),
+    );
+    pass1.setPipeline(pipeline);
+    pass1.setBindGroup(0, bindGroup1);
+    pass1.draw(3, 1, 0, 0);
+    pass1.end();
+    pipelineInfo.renderPasses += 1;
+    passRecords.push({
+      level: 1,
+      sourceMip: 1,
+      targetMip: 2,
+      drawVertices: 3,
+      targetWidth: 1,
+      targetHeight: 1,
+    });
+    const commandBuffer = encoder.finish();
+    gpu.queue.submit([commandBuffer]);
+    pipelineInfo.commandBuffersSubmitted += 1;
+
+    staging = requireRawHandle(
+      gpu.createBuffer({
+        label: 'mipmap-blit-raw:readback',
+        size: RAW_MIPMAP_STAGING_BYTES,
+        usage: WebGPUBufferUsage.MAP_READ | WebGPUBufferUsage.COPY_DST,
+      }),
+      'createBuffer(staging)',
+    );
+    const copyEncoder = gpu.createCommandEncoder({ label: 'mipmap-blit-raw:copy' });
+    const copyTextureToBuffer = copyEncoder.copyTextureToBuffer;
+    if (typeof copyTextureToBuffer !== 'function') {
+      throw new Error('command encoder copyTextureToBuffer is unavailable');
+    }
+    copyTextureToBuffer.call(
+      copyEncoder,
+      { texture, mipLevel: 1, origin: { x: 0, y: 0, z: 0 } },
+      {
+        buffer: staging,
+        offset: RAW_MIPMAP_MIP1_OFFSET,
+        bytesPerRow: RAW_MIPMAP_BYTES_PER_ROW,
+        rowsPerImage: 2,
+      },
+      { width: 2, height: 2, depthOrArrayLayers: 1 },
+    );
+    copyTextureToBuffer.call(
+      copyEncoder,
+      { texture, mipLevel: 2, origin: { x: 0, y: 0, z: 0 } },
+      {
+        buffer: staging,
+        offset: RAW_MIPMAP_MIP2_OFFSET,
+        bytesPerRow: RAW_MIPMAP_BYTES_PER_ROW,
+        rowsPerImage: 1,
+      },
+      { width: 1, height: 1, depthOrArrayLayers: 1 },
+    );
+    const copyCommandBuffer = copyEncoder.finish();
+    gpu.queue.submit([copyCommandBuffer]);
+    pipelineInfo.commandBuffersSubmitted += 1;
+
+    const mapAsync = staging.mapAsync;
+    const getMappedRange = staging.getMappedRange;
+    const unmap = staging.unmap;
+    if (
+      typeof mapAsync !== 'function' ||
+      typeof getMappedRange !== 'function' ||
+      typeof unmap !== 'function'
+    ) {
+      throw new Error('staging buffer map/unmap API is unavailable');
+    }
+    await mapAsync.call(staging, WebGPUMapMode.READ, 0, RAW_MIPMAP_STAGING_BYTES);
+    bufferMapped = true;
+    const mappedRange = getMappedRange.call(staging, 0, RAW_MIPMAP_STAGING_BYTES) as unknown;
+    if (!(mappedRange instanceof ArrayBuffer)) {
+      throw new Error('staging buffer getMappedRange did not return an ArrayBuffer');
+    }
+    const mappedBytes = new Uint8Array(mappedRange);
+    readbackBytes = mappedBytes.byteLength;
+    mip1Pixels = [
+      readMappedRgba(mappedBytes, RAW_MIPMAP_MIP1_OFFSET, 0, 0, RAW_MIPMAP_BYTES_PER_ROW),
+      readMappedRgba(mappedBytes, RAW_MIPMAP_MIP1_OFFSET, 1, 0, RAW_MIPMAP_BYTES_PER_ROW),
+      readMappedRgba(mappedBytes, RAW_MIPMAP_MIP1_OFFSET, 0, 1, RAW_MIPMAP_BYTES_PER_ROW),
+      readMappedRgba(mappedBytes, RAW_MIPMAP_MIP1_OFFSET, 1, 1, RAW_MIPMAP_BYTES_PER_ROW),
+    ];
+    mip2Pixel = readMappedRgba(mappedBytes, RAW_MIPMAP_MIP2_OFFSET, 0, 0, RAW_MIPMAP_BYTES_PER_ROW);
+    unmap.call(staging);
+    bufferMapped = false;
+    readbackMapped = true;
+  } catch (caught) {
+    error = errorMessage(caught);
+  } finally {
+    if (staging !== null) {
+      if (bufferMapped) {
+        try {
+          staging.unmap?.();
+        } catch {
+          // best-effort unmap on failure path
+        }
+      }
+      try {
+        staging.destroy?.();
+      } catch {
+        // best-effort staging cleanup
+      }
+    }
+    if (texture !== null) {
+      try {
+        texture.destroy?.();
+      } catch {
+        // best-effort raw texture cleanup
+      }
+    }
+    if (validation.pushed && !validation.popped && typeof raw.popErrorScope === 'function') {
+      try {
+        const scopedError = await raw.popErrorScope();
+        validation = {
+          ...validation,
+          popped: true,
+          error: scopedErrorMessage(scopedError),
+        };
+      } catch (popError) {
+        validation = {
+          ...validation,
+          popError: errorMessage(popError),
+        };
+      }
+    }
+  }
+
+  const mip1Matches = mip1Pixels.every((pixel, index) =>
+    rgbaMatches(pixel, RAW_MIPMAP_MIP1_EXPECTED[index] ?? [0, 0, 0, 0], RAW_MIPMAP_TOLERANCE),
+  );
+  const mip2Matches = rgbaMatches(mip2Pixel, RAW_MIPMAP_AVERAGE, RAW_MIPMAP_TOLERANCE);
+  const distinctColors = new Set(RAW_MIPMAP_MIP1_EXPECTED.map((color) => color.join(','))).size;
+  const noMirror = mip1Matches && distinctColors === RAW_MIPMAP_MIP1_EXPECTED.length;
+  const textureUsage =
+    WebGPUTextureUsage.RENDER_ATTACHMENT |
+    WebGPUTextureUsage.TEXTURE_BINDING |
+    WebGPUTextureUsage.COPY_SRC |
+    WebGPUTextureUsage.COPY_DST;
+
+  return {
+    wgsl,
+    texture: {
+      width: RAW_MIPMAP_SIZE,
+      height: RAW_MIPMAP_SIZE,
+      format: 'rgba8unorm',
+      mipLevelCount: RAW_MIPMAP_MIP_LEVELS,
+      usage: textureUsage,
+      usageFlags: ['RENDER_ATTACHMENT', 'TEXTURE_BINDING', 'COPY_SRC', 'COPY_DST'],
+      sourceLayout: 'top-down-physical-raw',
+    },
+    pipeline: { ...pipelineInfo },
+    passes: passRecords,
+    mip1: {
+      width: 2,
+      height: 2,
+      order: RAW_MIPMAP_MIP1_ORDER,
+      pixels: mip1Pixels,
+      expected: RAW_MIPMAP_MIP1_EXPECTED,
+      matches: mip1Matches,
+      maxChannelDelta: maxPixelChannelDelta(mip1Pixels, RAW_MIPMAP_MIP1_EXPECTED),
+    },
+    mip2: {
+      width: 1,
+      height: 1,
+      pixel: mip2Pixel,
+      expected: RAW_MIPMAP_AVERAGE,
+      matches: mip2Matches,
+      maxChannelDelta: rgbaChannelDelta(mip2Pixel, RAW_MIPMAP_AVERAGE),
+    },
+    noMirror,
+    readback: {
+      bytesPerRow: RAW_MIPMAP_BYTES_PER_ROW,
+      stagingBytes: RAW_MIPMAP_STAGING_BYTES,
+      mapped: readbackMapped,
+      bytes: readbackBytes,
+    },
+    validation,
+    error,
+  };
+}
+
 async function runPage(): Promise<Record<string, unknown>> {
   const checks: DemoCheck[] = [];
   const pushCheck = (
@@ -1031,6 +1583,8 @@ async function runPage(): Promise<Record<string, unknown>> {
     if (typeof wgslSource !== 'string' || wgslSource.length === 0) {
       throw new Error('__VENTO_SPRITE_WGSL__ define is missing or empty');
     }
+    const mipmapWgslSource = __VENTO_MIPMAP_BLIT_WGSL__;
+    const mipmapWgslInfo = describeInjectedMipmapWgsl(mipmapWgslSource);
     const stages = loadNagaShaderMeta(bundleMeta);
     const vertexStages = stages.filter((stage) => stage.stage === 'vertex');
     const fragmentStages = stages.filter((stage) => stage.stage === 'fragment');
@@ -1080,6 +1634,7 @@ async function runPage(): Promise<Record<string, unknown>> {
         metaBytes: JSON.stringify(bundleMeta).length,
         metaFiles: stages.map((stage) => stage.file).sort(),
       },
+      mipmapWgsl: mipmapWgslInfo,
     };
     resultExtras['shader'] = shaderInfo;
     pushCheck(
@@ -1102,6 +1657,12 @@ async function runPage(): Promise<Record<string, unknown>> {
       },
       shaderInfo,
     );
+
+    // ── Raw WebGPU mipmap-blit verification on the real GPUDevice ──────────
+    // Executed before engine devices; checks are appended after the original 23 checks.
+    phase = 'mipmap-blit-raw';
+    const rawMipmap = await executeRawMipmapBlit(raw, mipmapWgslSource);
+    resultExtras['mipmap'] = rawMipmap;
 
     // ── Engines / scenes ───────────────────────────────────────────────────
     phase = 'devices';
@@ -1647,6 +2208,99 @@ async function runPage(): Promise<Record<string, unknown>> {
       'gl.getError() drained empty after WebGL2 setup, frame and cleanup',
       { total: 0, errors: [] },
       { total: glErrors.length, errors: glErrors.slice(0, 32) },
+    );
+
+    const mipmapPipelineOk =
+      rawMipmap.pipeline.shaderModule &&
+      rawMipmap.pipeline.bindGroupLayout &&
+      rawMipmap.pipeline.pipelineLayout &&
+      rawMipmap.pipeline.sampler &&
+      rawMipmap.pipeline.renderPipeline &&
+      rawMipmap.pipeline.texture &&
+      rawMipmap.pipeline.bindGroups === 2 &&
+      rawMipmap.pipeline.renderPasses === 2 &&
+      rawMipmap.pipeline.commandBuffersSubmitted === 2;
+    const mipmapRawOk =
+      rawMipmap.error === null &&
+      rawMipmap.validation.pushed &&
+      rawMipmap.validation.popped &&
+      rawMipmap.validation.error === null &&
+      rawMipmap.validation.popError === null &&
+      mipmapPipelineOk &&
+      rawMipmap.readback.mapped &&
+      rawMipmap.readback.bytes === RAW_MIPMAP_STAGING_BYTES &&
+      rawMipmap.passes.length === 2;
+
+    pushCheck(
+      'shader.mipmap-blit-injected-asset',
+      'shader',
+      rawMipmap.wgsl.injected &&
+        rawMipmap.wgsl.bytes > 0 &&
+        rawMipmap.wgsl.hash.length > 0 &&
+        rawMipmap.wgsl.hasVertexEntryPoint &&
+        rawMipmap.wgsl.hasFragmentEntryPoint,
+      'mipmap-blit WGSL injected at bundle time via __VENTO_MIPMAP_BLIT_WGSL__ from assets/shaders/mipmap-blit.wgsl; bytes and FNV-1a hash recorded; driver cross-checks asset hash',
+      {
+        define: '__VENTO_MIPMAP_BLIT_WGSL__',
+        source: 'assets/shaders/mipmap-blit.wgsl',
+        injected: true,
+        bytes: '> 0',
+        hash: 'non-empty',
+        entryPointsPresent: ['vs_main', 'fs_main'],
+      },
+      rawMipmap.wgsl,
+    );
+    pushCheck(
+      'mipmap-blit.raw-real-webgpu',
+      'mipmap',
+      mipmapRawOk,
+      'raw WebGPUDevice on real GPU creates mipmap blit shader/layout/sampler/pipeline, 4x4 RGBA8 3-mip texture, 2 render passes in one submit + copy readback, inner validation scope clean',
+      {
+        error: null,
+        validation: { pushed: true, popped: true, error: null, popError: null },
+        pipeline: {
+          shaderModule: true,
+          bindGroupLayout: true,
+          pipelineLayout: true,
+          sampler: true,
+          renderPipeline: true,
+          texture: true,
+          bindGroups: 2,
+          renderPasses: 2,
+          commandBuffersSubmitted: 2,
+        },
+        readback: { mapped: true, bytes: RAW_MIPMAP_STAGING_BYTES, bytesPerRow: RAW_MIPMAP_BYTES_PER_ROW },
+      },
+      {
+        error: rawMipmap.error,
+        validation: rawMipmap.validation,
+        pipeline: rawMipmap.pipeline,
+        passes: rawMipmap.passes,
+        readback: rawMipmap.readback,
+      },
+    );
+    pushCheck(
+      'mipmap-blit.mip-pixels',
+      'mipmap',
+      rawMipmap.error === null &&
+        rawMipmap.noMirror &&
+        rawMipmap.mip1.matches &&
+        rawMipmap.mip2.matches,
+      'mip1 2x2 pixels equal the four top-down quadrant colors (not mirrored); mip2 1x1 equals the exact quadrant average; tolerance 1 on 8-bit channels',
+      {
+        mip1Order: [...RAW_MIPMAP_MIP1_ORDER],
+        mip1Expected: RAW_MIPMAP_MIP1_EXPECTED,
+        mip2Expected: RAW_MIPMAP_AVERAGE,
+        tolerance: RAW_MIPMAP_TOLERANCE,
+        noMirror: true,
+        sourceLayout: 'top-down-physical-raw',
+      },
+      {
+        mip1: rawMipmap.mip1,
+        mip2: rawMipmap.mip2,
+        noMirror: rawMipmap.noMirror,
+        error: rawMipmap.error,
+      },
     );
 
     resultExtras['cleanup'] = cleanupInfo;

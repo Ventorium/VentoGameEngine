@@ -623,14 +623,25 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
     );
   });
 
-  test('createTexture mipLevelCount 与 mipmaps 语义', () => {
+  test('createTexture mipLevelCount 与 mipmaps 语义（mipmaps:true 原生 usage 附加 RENDER_ATTACHMENT）', () => {
     const { device, resources } = setup();
     resources.createTexture({ width: 8, height: 4, format: 'RGBA8', mipmaps: true });
     resources.createTexture({ width: 3, height: 5, format: 'RGBA8', mipmaps: true });
     resources.createTexture({ width: 8, height: 4, format: 'RGBA8' });
+    const records = device.createdOf('texture');
     expect(
-      device.createdOf('texture').map((r) => (r.descriptor as { mipLevelCount: number }).mipLevelCount),
+      records.map((r) => (r.descriptor as { mipLevelCount: number }).mipLevelCount),
     ).toEqual([4, 3, 1]);
+    // mipmap 生成需要把 mip 1..N-1 作为颜色附件：原生 usage 含 RENDER_ATTACHMENT；
+    // 无 mipmaps 的纹理不附加该内部位。
+    const usages = records.map((r) => (r.descriptor as { usage: number }).usage);
+    expect(usages[0]! & WebGPUTextureUsage.RENDER_ATTACHMENT).toBe(
+      WebGPUTextureUsage.RENDER_ATTACHMENT,
+    );
+    expect(usages[1]! & WebGPUTextureUsage.RENDER_ATTACHMENT).toBe(
+      WebGPUTextureUsage.RENDER_ATTACHMENT,
+    );
+    expect(usages[2]! & WebGPUTextureUsage.RENDER_ATTACHMENT).toBe(0);
   });
 
   test('createTexture 参数校验：尺寸 / 格式 / usage / 上限（失败不调用设备）', () => {

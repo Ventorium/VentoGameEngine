@@ -18,14 +18,17 @@ bun run tools/spikes/web-gpu-demo/run.ts --json --out /tmp/web-gpu-demo-report.j
 # 只校验 --json 契约（自动 spawn 驱动）
 bun run tools/spikes/web-gpu-demo/check-json.ts
 
-# 任意静态服务器托管本目录也可以（需要先由驱动注入 __VENTO_SPRITE_SHADER__ / __VENTO_SPRITE_WGSL__）
+# 任意静态服务器托管本目录也可以（需要先由驱动注入 __VENTO_SPRITE_SHADER__ / __VENTO_SPRITE_WGSL__ / __VENTO_MIPMAP_BLIT_WGSL__）
 ```
 
-`main.ts` 里声明了两个 bundle-time define：
+`main.ts` 里声明了三个 bundle-time define：
 
 - `__VENTO_SPRITE_SHADER__`：`{ meta, files: { [文件名]: GLSL 源 } }`，来自
   `tools/build-engine-shaders.ts` 的构建期 `sprite-batch.*` 产物（不含任何手写 GLSL）；
-- `__VENTO_SPRITE_WGSL__`：`assets/shaders/sprite-batch.wgsl` 源文件文本（WGSL 唯一事实来源）。
+- `__VENTO_SPRITE_WGSL__`：`assets/shaders/sprite-batch.wgsl` 源文件文本（WGSL 唯一事实来源）；
+- `__VENTO_MIPMAP_BLIT_WGSL__`：`assets/shaders/mipmap-blit.wgsl` 源文件文本（mipmap blit 的
+  WGSL 唯一事实来源；页面记录其 UTF-8 bytes / FNV-1a hash，驱动另外读取资产并校验
+  `diagnostics.mipmapWgslAssetHashMatch`）。
 
 页面不会在运行时转译着色器，也不会按后端名分支；WGSL / GLSL 两个 `SpriteBatchShader`
 只是从同一份 WGSL + 构建期 meta 得到的两个语言变体，由 `SpriteBatch` 按 shader language
@@ -50,6 +53,36 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 - 真实 `uncapturederror` 监听、`device.lost` 监听与 `pushErrorScope('validation')` /
   `popErrorScope()` 都直接挂在原生 `GPUDevice` 上（引擎 `caps.errorScope` 仍按 L0 profile 为
   false，页面不把真实设备能力伪装成引擎能力）。
+
+### Raw WebGPU mipmap blit 真实设备验证（不经过 WebGPUResources）
+
+在创建引擎 `WebGPUDevice` 之前，页面直接在真实原生 `GPUDevice` 上验证 mipmap blit 的
+WGSL / 描述符 / 管线 / 像素映射（引擎 `WebGPUResources` 的 wiring 由 fake 设备测试覆盖）：
+
+- 使用共享的描述符构造器（`buildMipmapBlit*`，与引擎资源层同一份）与注入的
+  `__VENTO_MIPMAP_BLIT_WGSL__` 创建 shader module、bind group layout（group 0 binding 0
+  float/2d 纹理 + binding 1 filtering 采样器，fragment 可见）、显式 pipeline layout、
+  linear + clamp-to-edge 采样器与 `rgba8unorm` 渲染管线（无顶点缓冲、无混合、单采样、无深度）；
+- 创建 4×4 RGBA8 纹理，`mipLevelCount: 3`，usage
+  `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC | COPY_DST`（数值 23）；
+- 用原生 `queue.writeTexture` 上传 **top-down 物理行序**的四象限纯色（raw 路径不走引擎
+  `writeTexture` 的行翻转）：左 `[32,0,0,255]`、右上 `[96,64,0,255]`、
+  左下 `[160,128,64,255]`、右下 `[224,192,128,255]`（每通道为 4 的倍数，平均可整除）；
+- 为 mip 0 / 1 / 2 创建 `mipLevelCount: 1` 的单层 2D 视图与两个 bind group；
+- 在同一个 `GPUCommandEncoder` 中打开两个 RenderPass（分别以 mip1 / mip2 视图为目标，
+  clear + store，全屏 3 顶点绘制），`finish()` 后一次 `queue.submit`；
+- 用 `copyTextureToBuffer` 读回 mip1（2×2，目标 offset 0）与 mip2（1×1，目标 offset 512），
+  `bytesPerRow: 256`（WebGPU 行对齐），staging buffer 768 字节，`mapAsync(READ)` 读取像素；
+- 断言 mip1 四个像素（按物理 top-left / top-right / bottom-left / bottom-right 顺序）等于
+  四象限颜色（**不镜像**），mip2 单个像素等于四象限平均 `[128,96,48,255]`（8-bit 通道
+  容忍 ±1，本次实测 0 误差）；内层 `validation` error scope push / pop 干净，无
+  validation / uncaptured error。
+
+> 该 raw 验证只证明真实 Chrome / Apple Metal 3 上 RGBA8 mipmap blit 的 WGSL、描述符、
+> 管线和像素映射正确；引擎资源层的 `writeTexture` 完整 mip0 触发、缓存、失败语义由
+> `tests/webgpu-mipmaps.test.ts`（fake WebGPU）覆盖。R8 / RG8 的 mipmap 目标管线目前仅
+> fake 设备测试覆盖，未在真实驱动上验证；真实引擎路径（`WebGPUResources`）的 mipmap 采样
+> 也未在本页做端到端验证。
 
 ### 确定性 2D 场景（同一份代码跑两个后端）
 
@@ -109,8 +142,10 @@ window.__VENTO_WEB_GPU_DEMO__ = {
 ```
 
 结果顶层字段：`ok`、`error?`、`checks[]`（`{ id, group, pass, detail, expected, actual }`）、
-`adapter`、`webgl2`、`device`、`shader`、`frames`、`readback`、`pixels`、`golden`、`screenshot`、
-`cleanup`（顶层；`diagnostics.cleanup` 内为同一份清理记录）、`diagnostics`、`canvas`、`batchTotals`。
+`adapter`、`webgl2`、`device`、`shader`（含 `mipmapWgsl` 注入记录）、`frames`、`readback`、`pixels`、
+`golden`、`screenshot`、`mipmap`（raw mipmap blit 验证的 WGSL / 管线 / mip 像素 / 回读 / validation
+记录）、`cleanup`（顶层；`diagnostics.cleanup` 内为同一份清理记录）、`diagnostics`、`canvas`、
+`batchTotals`。
 
 ## 坐标 / 纹理 / 写入约定（ADR-0026 摘要）
 
@@ -147,7 +182,8 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
 `preferredCanvasFormat: bgra8unorm`，显式配置 `rgba8unorm` 成功；WebGL2 参考环境
 `WebKit WebGL / WebGL 2.0 (OpenGL ES 3.0 Chromium)`。
 
-- 页面 checks：**23/23 pass**，`ok: true`，驱动 exit code **0**；
+- 页面 checks：**26/26 pass**（原有 23 项语义与 golden 像素完全不变 + 新增 3 项 mipmap 检查），
+  `ok: true`，驱动 exit code **0**；
 - Golden（`compareRgbaImages`，tolerance 0）：
   - `rt-a-scene.webgpu-vs-webgl2`：`mismatchPixels: 0`，`maxChannelDelta: 0`，
     `dimensionsMatch: true`，hash `9551f4fcf4fb7280`（两后端相同）；
@@ -165,9 +201,23 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
   得到 `447a682c1fda3e80`（57,600 像素不同，provider 当前纹理在 present 后已更换 / 不再指向
   刚呈现帧缓冲）。因此屏幕最终呈现以 `present` 后的 canvas 捕获为准；需要屏幕像素时应在
   `submit` 后、`present` 前读取（或读离屏 RT）；
+- Raw mipmap blit 真实设备验证（新增 3 项 checks）：
+  - `shader.mipmap-blit-injected-asset`：注入的 `assets/shaders/mipmap-blit.wgsl` 为 4,186 UTF-8
+    bytes（charLength 2,878），FNV-1a hash `d7223e94`，与驱动读取资产一致
+    （`diagnostics.mipmapWgslAssetHashMatch: true`），记录 `vs_main` / `fs_main` 入口存在；
+  - `mipmap-blit.raw-real-webgpu`：真实 `GPUDevice` 创建 shader module / bind group layout /
+    pipeline layout / sampler / `rgba8unorm` render pipeline / 4×4×3 纹理 / 2 个 bind group，
+    2 个 RenderPass 共用同一 command encoder 并 2 次 submit（生成 + 读回拷贝）；staging
+    `copyTextureToBuffer`（`bytesPerRow: 256`、768 字节）`mapAsync` 成功，内层 validation
+    error scope push / pop 干净（`error: null`、`popError: null`），无 uncaptured error；
+  - `mipmap-blit.mip-pixels`：mip1 2×2 读回像素按 top-left / top-right / bottom-left /
+    bottom-right 顺序精确等于 `[32,0,0,255]` / `[96,64,0,255]` / `[160,128,64,255]` /
+    `[224,192,128,255]`（不镜像，maxChannelDelta 0）；mip2 1×1 读回 `[128,96,48,255]`
+    （四象限精确平均，maxChannelDelta 0，容忍 ±1）；
 - 诊断：`uncapturedErrors: []`；`errorScope` push/pop 干净（`error: null`、`popError: null`）；
   `deviceLostBeforeCleanup: null`；`glErrors: []`；清理 12 个显式资源无错误，
-  `rawDeviceDestroyed: true`、`canvasUnconfigured: true`。
+  `rawDeviceDestroyed: true`、`canvasUnconfigured: true`；bundle `main.js` 437,938 bytes；
+  shader 产物另含 `mipmap-blit.wgsl` 4,186 bytes（hash `d7223e94`）。
 
 > 证据等级：**等级 2（本机 headless Chrome 真实 WebGPU + 真实 WebGL2）**。
 > 不等于微信小游戏 WebGPU、Android WebView、iOS 或真机通过；也不代表性能结论。
@@ -178,7 +228,11 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
 - 只验证 Chrome 159 / Apple Metal 3 本机环境；其他 GPU / 驱动 / 浏览器未验证。
 - 不覆盖微信小游戏 `wx.getGPU()`（无 `popErrorScope`、无 MRT、无异步管线编译、仅 Android 等）、
   Android WebView、iOS、真机与性能。
-- 页面未实现 mipmap 生成、MSAA resolve、MRT、storage/compute、device lost 恢复；
-- `writeTexture` 在打开帧内多次覆盖的写时复制未实现；`writeBuffer` 写时复制按整个 Buffer
-  影子上传（正确性优先，未做环形/分块缓冲的性能优化）；
+- 页面未实现 MSAA resolve、MRT、storage/compute、device lost 恢复；
+- 真实 Chrome 只验证了 raw `GPUDevice` 上的 RGBA8 mipmap blit WGSL / 管线 / 像素映射；
+  引擎 `WebGPUResources` 的 mipmap 生成 / 缓存 / 失败语义由 fake 测试覆盖，未在本页做真实
+  引擎路径的 mipmap 采样端到端验证；R8 / RG8 的 mipmap 目标尚未在真实驱动上验证；
+- `writeTexture` 在打开帧内多次覆盖的写时复制未实现（mipmap 生成的独立 encoder + queue.submit
+  不会改动帧状态机，但 `writeTexture` 本身的帧内时间线限制仍在）；`writeBuffer` 写时复制按
+  整个 Buffer 影子上传（正确性优先，未做环形/分块缓冲的性能优化）；
 - 屏幕读回探针在 `present` 后读到的是 provider 新纹理内容，不能当作上屏像素证明。

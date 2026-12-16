@@ -51,7 +51,8 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
   需要支持真实 WebGPU，本机验证版本为 Chrome `159.0.8154.59`）；
 - `cargo` 与 `tools/shader-compiler`（`buildEngineShaders` 会把 `sprite-batch` 的 GLSL / meta
   构建到**本次运行的临时目录**；驱动只读取这些 `sprite-batch.*` 产物与
-  `assets/shaders/sprite-batch.wgsl`，不依赖已有 `dist/shaders`）；
+  `assets/shaders/sprite-batch.wgsl`、`assets/shaders/mipmap-blit.wgsl`，不依赖已有
+  `dist/shaders`）；
 - 不需要安装任何 npm 依赖，不修改仓库内其他产物。
 
 ## 驱动流程
@@ -59,11 +60,12 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 1. 创建 `vento-web-gpu-demo-*` 临时目录，`mkdir shaders/`；
 2. 调 `tools/build-engine-shaders.ts` 的 `buildEngineShaders({ outputDir: <temp>/shaders })`；
    校验 `sprite-batch.vertex.webgl2.glsl`、`sprite-batch.fragment.webgl2.glsl`、
-   `sprite-batch.webgl2.meta.json` 存在且非空，读取 `assets/shaders/sprite-batch.wgsl` 并计算
-   文本 hash；
+   `sprite-batch.webgl2.meta.json` 存在且非空，读取 `assets/shaders/sprite-batch.wgsl` 与
+   `assets/shaders/mipmap-blit.wgsl`，分别计算文本 bytes / hash；
 3. `Bun.build({ entrypoints: ['examples/web-gpu-demo/main.ts'], target: 'browser', format: 'iife' })`，
-   通过 `define` 注入 `__VENTO_SPRITE_SHADER__`（`{ meta, files }`）与 `__VENTO_SPRITE_WGSL__`
-   （WGSL 源文本），把 `main.js` 与 `index.html` 写入临时目录；
+   通过 `define` 注入 `__VENTO_SPRITE_SHADER__`（`{ meta, files }`）、`__VENTO_SPRITE_WGSL__`
+   （WGSL 源文本）与 `__VENTO_MIPMAP_BLIT_WGSL__`（mipmap blit WGSL 源文本），把 `main.js`
+   与 `index.html` 写入临时目录；
 4. `Bun.serve({ hostname: '127.0.0.1', port: 0 })` 提供 `/` 与 `/main.js`（`cache-control: no-store`）；
 5. 启动 Chrome：`--headless=new`（`--headless=false` 时省略）、`--enable-unsafe-webgpu`、
    `--remote-debugging-port=0`、`--user-data-dir=<temp>/profile`、`--no-first-run`、
@@ -77,7 +79,8 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
    直到 `validateWebGPU2DDemoResult` 通过（超时 60s）；
 8. 清理：关 CDP、SIGTERM → 3s 后 SIGKILL 停 Chrome、停 server、删除临时目录（`--keep-temp`
    时保留）；
-9. 生成报告，校验 WGSL hash 与页面报告一致（`diagnostics.wgslAssetHashMatch`），写 `--out`，
+9. 生成报告，校验 WGSL hash 与页面报告一致（`diagnostics.wgslAssetHashMatch` 与
+   `diagnostics.mipmapWgslAssetHashMatch`，任一不一致都令 `ok: false`），写 `--out`，
    输出摘要 / JSON，返回 `ok ? 0 : 1`（或信号退出码）。
 
 ## JSON 报告字段
@@ -95,7 +98,7 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 | `chromeFlags?` | 实际传给 Chrome 的参数数组（含 `--user-data-dir` 临时路径） |
 | `headless` | 是否 headless |
 | `pageUrl?` | 本地页面 URL |
-| `shaderArtifacts?` | `{ dir, files: [{ name, present, bytes }], allPresent, wgsl: { bytes, hash } }`（sprite-batch 三个构建产物 + WGSL 源） |
+| `shaderArtifacts?` | `{ dir, files: [{ name, present, bytes }], allPresent, wgsl: { bytes, hash }, mipmapWgsl: { bytes, hash } }`（sprite-batch 三个构建产物 + 两份 WGSL 源） |
 | `bundleBytes?` | 打包后 `main.js` 字节数 |
 | `durationMs` | 驱动总耗时（ms） |
 | `tempDir?` | 仅 `--keep-temp` 时的保留目录 |
@@ -104,7 +107,8 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 | `pixels?` | 与 `page.pixels` 相同（命名像素采样、屏幕读回探针、WebGL2 屏幕 vs 离屏、hash） |
 | `golden?` | 与 `page.golden` 相同（4 组 `compareRgbaImages` 对比、scenarios、hashes） |
 | `screenshot?` | 与 `page.screenshot` 相同（`captureScreenshotAsync` PNG 与 `canvas.toDataURL` 校验） |
-| `diagnostics` | `{ consoleLines: string[], exceptions: string[], page: <页面 diagnostics> | null, wgslAssetHashMatch?: boolean }` |
+| `mipmap?` | 与 `page.mipmap` 相同（raw 真实设备 mipmap blit 的 WGSL / 管线 / mip 像素 / 回读 / validation） |
+| `diagnostics` | `{ consoleLines: string[], exceptions: string[], page: <页面 diagnostics> | null, wgslAssetHashMatch?: boolean, mipmapWgslAssetHashMatch?: boolean }` |
 | `page?` | 页面完整结果对象（`window.__VENTO_WEB_GPU_DEMO_RESULT__`） |
 
 页面结果（`page`）：
@@ -113,11 +117,12 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 - `checks[]`：每项 `{ id, group, pass, detail, expected, actual }`；`id` 非空且唯一，
   `group` / `detail` 非空，`expected` / `actual` 键必须存在；`ok: true` 要求全部 pass；
 - 成功时必有对象：`adapter`、`shader`、`device`、`webgl2`、`frames`、`readback`、`pixels`、
-  `golden`、`screenshot`、`diagnostics`、`canvas`；
+  `golden`、`screenshot`、`mipmap`、`diagnostics`、`canvas`；
 - `adapter`：`available: true`、`info`、`features[]`、`limits`、`preferredCanvasFormat`、
   `canvas: { width, height, context, format: 'rgba8unorm', alphaMode: 'opaque', usage, usageFlags }`；
 - `shader`：`wgsl: { bytes (UTF-8), charLength, hash, entryPoints, language, sharedVertexFragmentSource, vertexBindings, fragmentBindings }`，
-  `glsl: { vertexBytes, fragmentBytes, language, vertexEntryPoint, fragmentEntryPoint, vertexBindings, fragmentBindings, metaBytes, metaFiles }`；
+  `glsl: { vertexBytes, fragmentBytes, language, vertexEntryPoint, fragmentEntryPoint, vertexBindings, fragmentBindings, metaBytes, metaFiles }`，
+  `mipmapWgsl: { source: 'assets/shaders/mipmap-blit.wgsl', define: '__VENTO_MIPMAP_BLIT_WGSL__', injected, bytes (UTF-8), charLength, hash, hasVertexEntryPoint, hasFragmentEntryPoint }`；
 - `frames`：`webgpu` / `webgl2` 各自的 `passStats`（`scene-rt` / `sample-rt` / `screen`）与
   `graphReport { executed, skipped, degradations }`（3 个 Pass 按序执行）；
 - `readback`：`webgpu { rtA, rtB, error, api: 'readPixelsAsync' }`、`webgl2 { rtA, rtB, screen, screenError, api: 'readPixels' }`，
@@ -130,6 +135,13 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
   `expectedHash` / `hashesMatch`）；`scenarios` 含 `uploadedTextureSampling` /
   `renderTargetColorSampling` / `finalOffscreen`；`hashes` 含 `rtAEqual` / `rtBEqual` /
   `webgpuRtIdentity` / `webgl2RtIdentity`；
+- `mipmap`：`wgsl`（同 `shader.mipmapWgsl`）、`texture { width: 4, height: 4, format: 'rgba8unorm', mipLevelCount: 3, usage: 23, usageFlags, sourceLayout: 'top-down-physical-raw' }`、
+  `pipeline { shaderModule, bindGroupLayout, pipelineLayout, sampler, renderPipeline, texture, bindGroups: 2, renderPasses: 2, commandBuffersSubmitted: 2 }`、
+  `passes[]`（mip 0→1、1→2，`drawVertices: 3`，目标 2×2 / 1×1）、
+  `mip1 { width: 2, height: 2, order: ['top-left','top-right','bottom-left','bottom-right'], pixels[4], expected[4], matches, maxChannelDelta }`、
+  `mip2 { width: 1, height: 1, pixel, expected, matches, maxChannelDelta }`、`noMirror`、
+  `readback { bytesPerRow: 256, stagingBytes: 768, mapped, bytes }`、
+  `validation { pushed, popped, error, popError }`、`error`（成功时为 `null`）；
 - `screenshot`：`source: 'webgpu-offscreen-rtB'`、`bytes`、`width`、`height`、`pngSignatureOk`、
   `bitDepth`、`colorType`、`decodedPixelsMatch`、`decodedMismatchPixels`、`decodedMaxChannelDelta`、
   `canvasToDataURL { attempted, ok, bytes, width, height, pngSignatureOk, bitDepth, colorType, passed, mismatchPixels, maxChannelDelta, actualHash, expectedHash, hashesMatch }`；
@@ -146,7 +158,7 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 截图尺寸 / 解码一致、bundle / duration 类型、诊断空错误等）；负例由
 `tests/web-gpu-demo-spike.test.ts` 覆盖。
 
-## 检查项（23 项，`checks[]`）
+## 检查项（26 项，`checks[]`）
 
 | 组 | id | 验证内容 |
 |---|---|---|
@@ -173,9 +185,14 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 | diagnostics | `diagnostics.error-scope` | 真实设备 validation error scope push 一次、pop 一次且无 `GPUValidationError`（记录实际 pop 结果） |
 | diagnostics | `diagnostics.device-lost` | `device.lost` 监听在清理前未观察到设备丢失 |
 | diagnostics | `diagnostics.gl-errors` | WebGL2 `getError()` 在初始化 / 渲染 / 清理后排空 |
+| shader | `shader.mipmap-blit-injected-asset` | `assets/shaders/mipmap-blit.wgsl` 经 `__VENTO_MIPMAP_BLIT_WGSL__` 注入；记录 bytes / FNV-1a hash / `vs_main` / `fs_main` 入口存在；驱动校验 `mipmapWgslAssetHashMatch` |
+| mipmap | `mipmap-blit.raw-real-webgpu` | 真实 `GPUDevice` 创建 mipmap blit shader / layout / sampler / pipeline / 4×4×3 RGBA8 纹理 / 2 bind groups；2 个 RenderPass 共用同一 encoder，一次 submit 生成 + 一次 submit 读回拷贝；staging `bytesPerRow: 256` 映射成功；内层 validation scope 干净、无 uncaptured error |
+| mipmap | `mipmap-blit.mip-pixels` | mip1 2×2 四像素等于 top-down 四象限色（不镜像，TL/TR/BL/BR 对应）；mip2 1×1 等于四象限平均（±1，本次实测 0）；raw 物理行序不走引擎 `writeTexture` 行翻转 |
 
+> 原有 23 项检查的语义、golden 像素与 hash 保持不变；新增 3 项 mipmap 检查追加在末尾。
 > 页面 check 的 `expected` / `actual` 都写入报告，失败时可直接看差异；驱动另有 WGSL 资产 hash
-> 一致性检查（`report.diagnostics.wgslAssetHashMatch`，不一致会使 `ok: false`）。
+> 一致性检查（`report.diagnostics.wgslAssetHashMatch` 与
+> `report.diagnostics.mipmapWgslAssetHashMatch`，任一不一致会使 `ok: false`）。
 
 ## 2026-12-16 实际运行结果
 
@@ -192,7 +209,7 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 
 驱动 / 页面结果：
 
-- `ok: true`，`exitCode: 0`；页面 checks **23/23 pass**；
+- `ok: true`，`exitCode: 0`；页面 checks **26/26 pass**（原有 23 项 + 新增 3 项 mipmap）；
 - adapter：`{ vendor: "apple", architecture: "metal-3", device: "", description: "",
   isFallbackAdapter: false }`；`preferredCanvasFormat: "bgra8unorm"`；显式
   `configure({ format: "rgba8unorm", alphaMode: "opaque", usage: 17 })` 成功；
@@ -201,10 +218,12 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
   features 含 `core-features-and-limits` 等 27 项（完整列表见报告 `adapter.features`）；
 - WebGL2：`WebKit WebGL` / `WebGL 2.0 (OpenGL ES 3.0 Chromium)`；
 - shader 产物：`sprite-batch.vertex.webgl2.glsl` 1096 bytes、`sprite-batch.fragment.webgl2.glsl`
-  630 bytes、`sprite-batch.webgl2.meta.json` 850 bytes、`sprite-batch.wgsl` 1319 bytes；
-  WGSL hash `01d80a64`（驱动与页面一致，`wgslAssetHashMatch: true`）；页面
-  `shader.wgsl.bytes: 1319`（UTF-8）/ `charLength: 1121`；
-- bundle：`main.js` 403,167 bytes（Bun.build，未压缩）；`durationMs` 约 1.4–5.0 s
+  630 bytes、`sprite-batch.webgl2.meta.json` 850 bytes、`sprite-batch.wgsl` 1319 bytes、
+  `mipmap-blit.wgsl` 4186 bytes；WGSL hash `01d80a64`（驱动与页面一致，
+  `wgslAssetHashMatch: true`）；mipmap WGSL hash `d7223e94`（驱动与页面一致，
+  `mipmapWgslAssetHashMatch: true`）；页面 `shader.wgsl.bytes: 1319`（UTF-8）/
+  `charLength: 1121`，`shader.mipmapWgsl.bytes: 4186`（UTF-8）/ `charLength: 2878`；
+- bundle：`main.js` 437,938 bytes（Bun.build，未压缩）；`durationMs` 约 2.3–5.6 s
   （取决于 cargo 增量构建与机器负载）；
 - Golden（`compareRgbaImages` tolerance 0）：
   - `rt-a-scene.webgpu-vs-webgl2`：`passed: true`，`mismatchPixels: 0`，`maxChannelDelta: 0`，
@@ -226,8 +245,22 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
   （与离屏一致）；`afterPresent` 可读但 hash `447a682c1fda3e80`（57,600 像素不同，maxDelta 255）——
   present 后 provider 的当前纹理不再是刚呈现帧缓冲（引擎 `submit` / `present` 会清空屏幕纹理
   缓存），因此屏幕读回只在 submit 后、present 前（或读离屏目标）代表该帧内容；
+- raw mipmap blit 真实设备验证：
+  - 纹理 4×4 RGBA8、`mipLevelCount: 3`、usage 23（`RENDER_ATTACHMENT | TEXTURE_BINDING |
+    COPY_SRC | COPY_DST`）；raw `queue.writeTexture` 使用 top-down 物理行序上传四象限纯色
+    `[32,0,0,255]` / `[96,64,0,255]` / `[160,128,64,255]` / `[224,192,128,255]`；
+  - 真实设备创建 shader module / bind group layout / pipeline layout / linear+clamp 采样器 /
+    `rgba8unorm` render pipeline / 2 bind groups；2 个 RenderPass 在同一 encoder 中绘制，
+    `commandBuffersSubmitted: 2`（生成 + 读回拷贝）；
+  - `copyTextureToBuffer` 读回（`bytesPerRow: 256`、staging 768 字节映射成功）：
+    mip1 2×2 像素按 top-left / top-right / bottom-left / bottom-right 顺序为
+    `[32,0,0,255]` / `[96,64,0,255]` / `[160,128,64,255]` / `[224,192,128,255]`（与期望
+    完全一致，`maxChannelDelta: 0`，`noMirror: true`）；mip2 1×1 为 `[128,96,48,255]`
+    （四象限精确平均，`maxChannelDelta: 0`）；
+  - 内层 validation error scope `pushed: true, popped: true, error: null, popError: null`，
+    `uncapturedErrors: []`；
 - `glErrors: []`、`uncapturedErrors: []`、`errorScope { pushed: true, popped: true, error: null,
-  popError: null }`、`deviceLostBeforeCleanup: null`、`glErrors: []`；清理 12 个显式资源无错误，
+  popError: null }`、`deviceLostBeforeCleanup: null`；清理 12 个显式资源无错误，
   `rawDeviceDestroyed: true`、`canvasUnconfigured: true`。
 
 `check-json.ts` 自检输出：`json ok (ok=true, exit=0)`，退出码 0。
@@ -304,7 +337,12 @@ ADR-0026 并同步 ADR-0022 / 07-graphics-abstraction 文档）：
 - Android WebView、iOS、鸿蒙、真机 GPU / 驱动差异（Apple Metal 3 通过不代表其他驱动）；
 - 其他浏览器（Firefox / Safari / 旧 Chromium）与有头模式（`--headless=false` 仅提供开关，未在
   本次验收中运行）；
-- BGRA8 画布管线、MSAA resolve、MRT、mipmap 生成、storage buffer / storage texture、compute；
+- BGRA8 画布管线、MSAA resolve、MRT、storage buffer / storage texture、compute；
+- 引擎资源层 mipmap 生成的端到端真实设备验证：真实 Chrome 只验证 raw `GPUDevice` 上的
+  RGBA8 mipmap blit（WGSL / 管线 / mip1+mip2 像素 / 无镜像 / 无 validation error），
+  `WebGPUResources` 的完整 mip0 `writeTexture` 触发、缓存、失败语义与 R8 / RG8 目标管线由
+  `tests/webgpu-mipmaps.test.ts`（fake WebGPU，证据等级 1）覆盖；真实驱动上的 R8 / RG8
+  mipmap 目标兼容性与引擎路径 mipmap 采样未验证；
 - 性能结论（无 benchmark；`writeBuffer` 写时复制为正确性优先实现，未做环形 / 分块缓冲优化）；
 - device lost 恢复、context restore、swapchain resize / DPR、字体 / 文本、图集等；
 - `writeTexture` 在打开帧内的写时复制、跨帧并发写同一 Buffer 的极端时序；

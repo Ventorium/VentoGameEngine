@@ -24,7 +24,8 @@
  * - MRT（当前 WebGPU pipeline 仅单 color target；多目标在 `validateTargetCount` 明确拒绝）；
  * - MSAA resolve（caps.msaa 默认 1；注入更高 caps 时仅能作为渲染附件，colorTexture 为 null；
  *   `readPixelsAsync` 对 sampleCount > 1 目标报 `CAPABILITY_UNAVAILABLE`）；
- * - mipmap 链生成（仅分配 mipLevelCount）；
+ * - mipmap 链生成在资源层 `WebGPUResources.writeTexture` 中完成（完整 mip0 上传后内部
+ *   blit WGSL 逐级生成）；本设备层不额外暴露 generateMipmap API；
  * - storage texture / buffer 的绘制绑定校验（L0 不涉及；由资源层能力门控）；
  * - compute pass、device lost 事件 / 恢复、真实浏览器 / 真机 WebGPU 适配器验证。
  *
