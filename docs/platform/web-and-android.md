@@ -143,3 +143,9 @@ Kotlin 负责：应用生命周期、全屏、屏幕方向、原生文件访问�
 | Safari / iOS Safari | 待定 | WebGL2 15+；WebGPU 需 Safari 26 / iOS 26 |
 | 微信小游戏基础库 | ≥ 2.13.0（WASM），建议 ≥ 3.4.9（分包预下载）；WebGPU 需 ≥ 3.17.3 | 官方文档 |
 | 抖音小游戏 | 待核验 | — |
+
+## Android WebView 容器与 Platform Adapter 状态（2026-12-16，ADR-0036）
+
+- `@ventogame/platform-android-webview`：注入式 `AndroidWebViewRuntime = { bridge?, page? }` 的 Platform 实现（`type:'android-webview'`）；上屏 Canvas 唯一缓存、WebGPU 优先/WebGL2 按 `preferred` 不自动降级（上层按 ADR-0011 顺序探测；同 Canvas 上下文 kind 互斥）、safeArea/insets 逻辑像素、rAF/生命周期（onBack/exitApp）/JSON 存储/私有目录文件/HTTP/输入/音频能力按注入方法存在性如实声明；86 项 fake/静态测试，**等级 1**，未真机。
+- `platforms/android-webview/`：Kotlin 容器骨架（`MainActivity`/`VentoBridge` 13 个 `@JavascriptInterface` 方法、安全 WebView 设置、Manifest 仅 INTERNET 权限/禁用明文、Gradle 声明 AGP 8.7.3/Kotlin 2.0.21/SDK 35/minSdk 26、占位 `index.html`）；**等级 0：本机无 gradle/ANDROID_HOME，未编译、未生成 APK、未运行模拟器/真机**；页面胶水层未实现。真机需核验 WebView WebGPU 可用率、Canvas 降级重建、生命周期/音频/文件桥、性能 P95/P99 基线、`@JavascriptInterface` 异常透传等。
+

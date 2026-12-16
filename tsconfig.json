@@ -29,7 +29,9 @@
       "@ventogame/renderer-tilemap": ["./packages/renderer-tilemap/src/index.ts"],
       "@ventogame/platform-wechat": ["./packages/platform-wechat/src/index.ts"],
       "@ventogame/packager": ["./packages/packager/src/index.ts"],
-      "@ventogame/wasm-path": ["./packages/wasm/path/src/index.ts"]
+      "@ventogame/wasm-path": ["./packages/wasm/path/src/index.ts"],
+      "@ventogame/platform-android-webview": ["./packages/platform-android-webview/src/index.ts"],
+      "@ventogame/renderer-3d": ["./packages/renderer-3d/src/index.ts"]
     }
   },
   "include": ["tools/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"]

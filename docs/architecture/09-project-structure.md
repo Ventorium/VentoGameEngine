@@ -401,3 +401,5 @@ export default defineComponent({
 
 
 - **P5 构建配置（2026-12-16，ADR-0035）**：`specs/project.schema.json` 已新增 `targets`（`{platform, channel?, backend?, minFeatureLevel?, subpackages?, independentSubpackages?, deviceOrientation?, orientation?}`）与顶层/平台级朝向字段，并重新生成 `packages/agent-sdk/src/generated/project.ts`；`platforms` 保留作平台级后端/分包回退配置；`vento build`（`@ventogame/packager`）按 target 声明与实现矩阵校验、生成微信 `game.json`/`build-manifest.json`/`remote-bundles.json`（配置/清单级，非完整可运行包；不写项目源文件）。`services/ads.json` Schema 与 `bundles/*.bundle.json` 已有 Schema；`data/` 业务 RPG 数据仍由 TS 定义。
+
+- **P5 Android / P6 3D 新增包（2026-12-16，ADR-0036/0037）**：`packages/platform-android-webview`（`@ventogame/platform-android-webview`，注入式 bridge/page）；`platforms/android-webview/`（Kotlin 容器骨架，未编译）；`packages/renderer-3d`（`@ventogame/renderer-3d`，依赖 core/graphics，3D 数学/Mesh/材质/最小 glTF/深度管线）；`assets/shaders/mesh-lit.wgsl`（构建期生成 GLSL/meta，`dist/` 忽略不入库）；`examples/mesh3d-null`。
