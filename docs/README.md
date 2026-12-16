@@ -1,8 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.17.0 ｜ 更新日期：2026-12-16
+> 文档版本：0.18.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（G2d readPixels / 截图 / context loss 事件、Browser Platform Adapter 最小实现、真实浏览器像素验证 11/11、RenderGraph × TransientTargetPool 集成已完成；下一步 Sprite / Camera / 基础输入 / WebGPU 后端）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1 进行中（G2d/G3 最小切片、Sprite / Sprite Batch、正交 Camera、基础输入、微信小游戏 bundler spike 已完成；下一步 WebGPU 后端 L0 / 双后端 golden image / PC Web + 手机 H5 Demo）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -55,6 +55,8 @@
 | [0019](adr/0019-renderer-l0-draw-contract.md) | **Renderer API L0 绘制语义契约：视口坐标、固定状态、顶点输入与绑定解析** | 已生效（2026-12-16） |
 | [0020](adr/0020-l0-pixel-readback-and-screenshot.md) | **L0 像素回读与截图契约：readPixels / PNG / context loss 事件** | 已生效（2026-12-16） |
 | [0021](adr/0021-rendergraph-transient-targets.md) | **RenderGraph 与 TransientTargetPool 集成：临时目标声明与帧内生命周期** | 已生效（2026-12-16） |
+| [0022](adr/0022-2d-camera-and-sprite-batch.md) | **2D 渲染基础：正交相机与 Sprite Batch 契约** | 已生效（2026-12-16） |
+| [0023](adr/0023-input-platform-and-state.md) | **输入抽象：Platform Input 事件流与 Runtime InputState** | 已生效（2026-12-16） |
 
 ## 文档状态标记
 
@@ -101,7 +103,9 @@ docs/
 │   ├── 0018-rendertarget-color-texture-export.md
 │   ├── 0019-renderer-l0-draw-contract.md
 │   ├── 0020-l0-pixel-readback-and-screenshot.md
-│   └── 0021-rendergraph-transient-targets.md
+│   ├── 0021-rendergraph-transient-targets.md
+│   ├── 0022-2d-camera-and-sprite-batch.md
+│   └── 0023-input-platform-and-state.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

@@ -1,0 +1,17 @@
+{
+  "name": "@ventogame/renderer-2d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 2D 渲染基础：正交相机 OrthographicCamera2D 与 SpriteBatch（后端无关，基于 @ventogame/graphics）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/graphics": "workspace:*"
+  }
+}

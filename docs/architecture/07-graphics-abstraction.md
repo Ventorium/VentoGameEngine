@@ -255,6 +255,7 @@ L2 不可用： CpuCullPass          → draw          （同一输出语义）
 > **实现状态（2026-12-15）**：最小构建链已落地：`tools/shader-compiler`（Rust + naga 31.0.1，构建期）读取 WGSL 输出 vertex / fragment 两份 GLSL ES 3.00 + binding meta；
 > `tools/build-shaders.ts` 负责 lint → cargo build → 转译，产物在 `dist/shaders/`（gitignore，不提交生成 GLSL）；`tools/shaders/lint-wgsl.ts` 拦截 `@compute`、storage、扩展等共享着色器禁用项。
 > ADR-0016 已落地：`ShaderDesc` 按 stage 建模、`PipelineDesc` 链接 vertex/fragment 两个 shader 句柄；WGSL 显式 entryPoint、GLSL 必须 bindings、两阶段语言一致，compute 按 caps 门控。naga meta 的 stage 条目通过 `api/shader-meta.ts` 归一化为 `ShaderBindingMeta`（2026-12-16）。
+> 真实引擎着色器源目录 `assets/shaders/` 已落地：`sprite-batch.wgsl`（ADR-0022）经 `tools/build-engine-shaders.ts`（`bun run build:engine-shaders`）构建到 `dist/shaders/`（不入库），`renderer-2d` 通过生成物 `SpriteBatchShader` 创建管线；构建期 naga 31.0.1 实测其 fragment 不引用 Globals UBO，BindingPlan 仅生成 vertex 阶段 UBO block。
 > 已知限制：当前只接受 vertex / fragment（compute 随 L2 补齐）；linter 是最小词法规则，尚未覆盖 helper 调用图、数组长度/运行时反射、显式 LOD 语义差异等 ADR-0008 全部条目。
 
 ## 6. 后端矩阵

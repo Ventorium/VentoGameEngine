@@ -7,10 +7,11 @@
  * - 输入、音频、文件、网络、图形上下文分别抽象。
  * - 本层只管运行时基础设施；商业化能力属于 Platform Services。
  *
- * **当前切片范围**：帧调度 / 时钟 / 生命周期 / 存储 / 文件 / 网络 / 图形入口。
+ * **当前切片范围**：帧调度 / 时钟 / 生命周期 / 存储 / 文件 / 网络 / 图形入口 / 输入事件流。
  * 图形接口只提供平台级 Canvas / GPU 入口与 raw 上下文（`unknown`），不声明
  * DOM 类型，也不声称 raw 就是 `packages/graphics` 的 `WebGL2Context`；由上层
- * 适配器 / 渲染后端负责转换。音频与输入接口在后续切片引入。
+ * 适配器 / 渲染后端负责转换。输入事件归一化为 DOM-free 的规范事件（ADR-0023）；
+ * 音频接口在后续切片引入。
  */
 
 import type { Clock, Unsubscribe } from '@ventogame/core';
@@ -216,6 +217,78 @@ export interface NetworkPlatform {
   preDownloadPackage?(name: string, onProgress?: (p: Progress) => void): Promise<void>;
 }
 
+// ── 输入（ADR-0023） ────────────────────────────────────────────────
+
+export type PointerPhase = 'down' | 'move' | 'up' | 'cancel';
+export type PointerType = 'mouse' | 'touch' | 'pen' | 'unknown';
+
+/** 归一化指针 / 触摸事件（DOM-free；不暴露平台原生事件对象）。 */
+export interface PointerInputEvent {
+  readonly kind: 'pointer';
+  readonly pointerId: number;
+  readonly pointerType: PointerType;
+  readonly phase: PointerPhase;
+  /** 相对上屏画布左上角的逻辑像素（已按 backing size / CSS 尺寸换算）；无 canvas 时为 client 坐标。 */
+  readonly x: number;
+  readonly y: number;
+  /** 0 左键/主触点，1 中，2 右；非 down/up 为 -1。 */
+  readonly button: number;
+  /** 当前按下的按钮位掩码。 */
+  readonly buttons: number;
+  /** 0..1（平台无压力数据时归一化为 0）。 */
+  readonly pressure: number;
+  readonly timestampMs: number;
+}
+
+export type KeyPhase = 'down' | 'up';
+
+/** 归一化键盘事件。 */
+export interface KeyInputEvent {
+  readonly kind: 'key';
+  readonly phase: KeyPhase;
+  /** 物理键位（键盘事件 code 等）；非空。 */
+  readonly code: string;
+  /** 字符值（可空）。 */
+  readonly key: string;
+  readonly repeat: boolean;
+  readonly timestampMs: number;
+}
+
+/** 归一化滚轮事件。 */
+export interface WheelInputEvent {
+  readonly kind: 'wheel';
+  readonly deltaX: number;
+  readonly deltaY: number;
+  readonly x: number;
+  readonly y: number;
+  readonly timestampMs: number;
+}
+
+export type InputEvent = PointerInputEvent | KeyInputEvent | WheelInputEvent;
+
+/**
+ * 输入能力：逐项反映当前 Platform 实际可用的事件源。
+ * 能力缺失必须如实为 `false`，不得伪造。
+ */
+export interface InputCapabilities {
+  readonly pointer: boolean;
+  readonly touch: boolean;
+  readonly keyboard: boolean;
+  readonly wheel: boolean;
+  readonly multiTouch: boolean;
+}
+
+/**
+ * 输入平台：单通道事件流，按事件发生顺序投递规范 `InputEvent`。
+ *
+ * 能力为 `false` 时不伪造事件；无事件源时 `onInput` 抛 `CAPABILITY_UNAVAILABLE`。
+ * 监听器异常不吞掉（与 `EventBus.emit` 一致，直接传播）。
+ */
+export interface InputPlatform {
+  readonly capabilities: InputCapabilities;
+  onInput(listener: (event: InputEvent) => void): Unsubscribe;
+}
+
 export interface Platform {
   readonly type: PlatformType;
   readonly info: PlatformInfo;
@@ -228,4 +301,5 @@ export interface Platform {
   readonly storage: StoragePlatform;
   readonly fs: FilePlatform;
   readonly net: NetworkPlatform;
+  readonly input: InputPlatform;
 }

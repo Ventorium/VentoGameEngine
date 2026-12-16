@@ -119,6 +119,13 @@ describe('HeadlessPlatform', () => {
     expect(platform.capabilities.network).toBe(false);
     expect(platform.capabilities.persistentStorage).toBe(false);
     expect(platform.capabilities.userFileSystem).toBe(true);
+    expect(platform.input.capabilities).toEqual({
+      pointer: false,
+      touch: false,
+      keyboard: false,
+      wheel: false,
+      multiTouch: false,
+    });
   });
 
   test('生命周期事件可手动触发，resize 更新屏幕信息', () => {

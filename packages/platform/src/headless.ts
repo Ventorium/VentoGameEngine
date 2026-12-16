@@ -11,6 +11,8 @@
  *   `probeGPU()` 与 `createGraphicsContext()` 返回 null，创建 Canvas / Image
  *   抛 `CAPABILITY_UNAVAILABLE`。
  * - 网络能力**如实缺失**：调用返回 `CAPABILITY_UNAVAILABLE`，不提供假实现。
+ * - 输入能力**如实缺失**：`HeadlessInputPlatform.capabilities` 全为 `false`；
+ *   `emit` / `emitPointer` / `emitKey` / `emitWheel` 仅用于确定性测试脚本注入。
  */
 
 import { EngineError, VirtualClock, type Unsubscribe } from '@ventogame/core';
@@ -26,16 +28,22 @@ import type {
   GraphicsPlatform,
   GPUEntryLike,
   ImageLike,
+  InputCapabilities,
+  InputEvent,
+  InputPlatform,
+  KeyInputEvent,
   LifecyclePlatform,
   MemoryWarningLevel,
   NetworkPlatform,
   Platform,
   PlatformCapabilities,
   PlatformInfo,
+  PointerInputEvent,
   RequestOptions,
   ResponseLike,
   ScreenInfo,
   StoragePlatform,
+  WheelInputEvent,
 } from './types';
 
 /** 帧调度：回调排队，由 `pump` 手动推进。 */
@@ -303,6 +311,54 @@ export class NullNetwork implements NetworkPlatform {
   }
 }
 
+const HEADLESS_INPUT_CAPABILITIES: InputCapabilities = {
+  pointer: false,
+  touch: false,
+  keyboard: false,
+  wheel: false,
+  multiTouch: false,
+};
+
+/**
+ * Headless 输入平台：模拟环境没有真实输入硬件，能力如实全为 `false`。
+ *
+ * `onInput` 正常登记监听器（顺序与 EventBus 一致：复制集合后按登记顺序同步投递，
+ * 监听器异常直接传播不吞掉）。`emit*` 仅供确定性测试注入事件，不改变 capabilities。
+ */
+export class HeadlessInputPlatform implements InputPlatform {
+  readonly capabilities: InputCapabilities = HEADLESS_INPUT_CAPABILITIES;
+
+  private readonly subscriptions = new Set<{ readonly listener: (event: InputEvent) => void }>();
+
+  onInput(listener: (event: InputEvent) => void): Unsubscribe {
+    const entry = { listener };
+    this.subscriptions.add(entry);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.subscriptions.delete(entry);
+    };
+  }
+
+  /** 脚本注入任意规范事件；不修改 capabilities。 */
+  emit(event: InputEvent): void {
+    for (const entry of [...this.subscriptions]) entry.listener(event);
+  }
+
+  emitPointer(event: Omit<PointerInputEvent, 'kind'>): void {
+    this.emit({ ...event, kind: 'pointer' });
+  }
+
+  emitKey(event: Omit<KeyInputEvent, 'kind'>): void {
+    this.emit({ ...event, kind: 'key' });
+  }
+
+  emitWheel(event: Omit<WheelInputEvent, 'kind'>): void {
+    this.emit({ ...event, kind: 'wheel' });
+  }
+}
+
 export interface HeadlessPlatformOptions extends MemoryFileSystemOptions {
   /** `pump` 每帧推进的时间（毫秒）。默认 1000/60。 */
   readonly frameDeltaMs?: number;
@@ -339,6 +395,7 @@ export class HeadlessPlatform implements Platform {
   readonly fs: MemoryFileSystem;
   readonly net = new NullNetwork();
   readonly graphics: HeadlessGraphicsPlatform;
+  readonly input: HeadlessInputPlatform;
 
   private currentScreen: ScreenInfo;
 
@@ -349,6 +406,7 @@ export class HeadlessPlatform implements Platform {
     this.fs = new MemoryFileSystem(options);
     this.currentScreen = { ...DEFAULT_SCREEN, ...options.screen };
     this.graphics = new HeadlessGraphicsPlatform(() => this.currentScreen);
+    this.input = new HeadlessInputPlatform();
   }
 
   get screen(): ScreenInfo {

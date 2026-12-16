@@ -156,6 +156,22 @@ export interface LifecyclePlatform {
 }
 ```
 
+
+### 2.7 InputPlatform（ADR-0023，已落地最小实现）
+
+```ts
+export interface InputPlatform {
+  readonly capabilities: InputCapabilities; // pointer / touch / keyboard / wheel / multiTouch
+  onInput(listener: (event: InputEvent) => void): Unsubscribe;
+}
+```
+
+- 规范事件 `InputEvent = PointerInputEvent | KeyInputEvent | WheelInputEvent`：DOM-free，字段不含任何平台对象；指针坐标相对上屏画布左上角（已按 backing / CSS 尺寸换算，无 canvas 时用 client 坐标）；键盘用物理 `code` + 字符 `key`；滚轮累计由 Runtime 层处理。
+- **Browser**：`BrowserPlatform.input` 惰性绑定 canvas / window / document 事件（pointerdown/move/up/cancel、keydown/keyup、wheel），按注入环境（测试无真实 DOM）或 `globalThis` 读取；`capabilities` 按实际事件源与触摸属性如实计算，无事件源时 `onInput` 抛 `CAPABILITY_UNAVAILABLE`；不自动 `preventDefault`。
+- **Headless**：`HeadlessInputPlatform` 的 capabilities 全部为 `false`（不伪造硬件），提供 `emit / emitPointer / emitKey / emitWheel` 仅用于确定性测试注入。
+- **Runtime 输入状态**：`@ventogame/input` 的 `InputState` 消费规范事件，提供 key/pointer 持续状态、单帧 pressed/released 边沿、指针快照、wheel 帧累计与事件缓冲；`endFrame()` 清边沿/增量/缓冲，保留持续状态；`bindPlatformInput(platform.input, state)` 负责订阅。`InputState` 不自动挂入 `Engine`（装配层/Demo 每帧调用 `endFrame()`）。
+- 小游戏 / Android WebView 输入适配与 pointer capture、触摸手势、IME/文本输入不在当前切片；后续补齐不改变事件接口。
+
 ## 3. Capability 探测
 
 ```ts

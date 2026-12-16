@@ -28,15 +28,24 @@ import type {
   GraphicsPlatform,
   GPUEntryLike,
   ImageLike,
+  InputCapabilities,
+  InputEvent,
+  InputPlatform,
+  KeyInputEvent,
+  KeyPhase,
   LifecyclePlatform,
   NetworkPlatform,
   Platform,
   PlatformCapabilities,
   PlatformInfo,
+  PointerInputEvent,
+  PointerPhase,
+  PointerType,
   RequestOptions,
   ResponseLike,
   ScreenInfo,
   StoragePlatform,
+  WheelInputEvent,
 } from './types';
 
 // ── 可注入的浏览器环境结构类型（不依赖 DOM lib） ────────────────────
@@ -70,6 +79,8 @@ export interface BrowserNavigatorLike {
   /** 浏览器 WebGPU 入口（`navigator.gpu`）；仅探测，不在此切片适配。 */
   readonly gpu?: unknown;
   readonly userAgent?: string;
+  /** 触摸点数量；> 0 时作为 touch / multiTouch 能力依据之一。 */
+  readonly maxTouchPoints?: number;
 }
 
 export interface BrowserLocationLike {
@@ -413,6 +424,331 @@ class BrowserLifecyclePlatform implements LifecyclePlatform {
   }
 }
 
+// ── InputPlatform（ADR-0023） ─────────────────────────────────────
+
+interface BrowserEventTargetLike {
+  addEventListener(type: string, listener: BrowserEventListener): void;
+  removeEventListener(type: string, listener: BrowserEventListener): void;
+}
+
+interface BrowserInputEnvironment {
+  readonly win: BrowserWindowLike | null;
+  readonly doc: BrowserDocumentLike | null;
+  readonly nav: BrowserNavigatorLike | null;
+  readonly getCanvas: () => CanvasLike | null;
+}
+
+interface ResolvedInputTargets {
+  readonly pointer: BrowserEventTargetLike | null;
+  readonly wheel: BrowserEventTargetLike | null;
+  readonly keyboard: BrowserEventTargetLike | null;
+}
+
+interface CanvasRectLike {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function isEventTargetLike(value: unknown): value is BrowserEventTargetLike {
+  return (
+    isRecord(value) &&
+    typeof value.addEventListener === 'function' &&
+    typeof value.removeEventListener === 'function'
+  );
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readCanvasRect(canvas: unknown): CanvasRectLike | null {
+  if (!isRecord(canvas)) return null;
+  const getRect = canvas.getBoundingClientRect;
+  if (typeof getRect !== 'function') return null;
+  let rect: unknown;
+  try {
+    rect = (getRect as () => unknown).call(canvas);
+  } catch {
+    return null;
+  }
+  if (!isRecord(rect)) return null;
+  const left = readFiniteNumber(rect.left);
+  const top = readFiniteNumber(rect.top);
+  const width = readFiniteNumber(rect.width);
+  const height = readFiniteNumber(rect.height);
+  if (left === null || top === null || width === null || height === null) return null;
+  if (width <= 0 || height <= 0) return null;
+  return { left, top, width, height };
+}
+
+/**
+ * 将 client 坐标换算为逻辑像素：有 canvas 且 `getBoundingClientRect()` 返回正宽高时
+ * 使用 `(client - rect.origin) * backing / rect.size`，否则使用 client 坐标；非有限值归一化为 0。
+ */
+function toCanvasPoint(record: Record<string, unknown>, canvas: unknown): { x: number; y: number } {
+  const rawX = readFiniteNumber(record.clientX);
+  const rawY = readFiniteNumber(record.clientY);
+  let x = rawX ?? 0;
+  let y = rawY ?? 0;
+
+  if (rawX !== null && rawY !== null && isRecord(canvas)) {
+    const rect = readCanvasRect(canvas);
+    const backingWidth = readFiniteNumber(canvas.width);
+    const backingHeight = readFiniteNumber(canvas.height);
+    if (
+      rect !== null &&
+      backingWidth !== null &&
+      backingHeight !== null &&
+      backingWidth > 0 &&
+      backingHeight > 0
+    ) {
+      const tx = ((rawX - rect.left) * backingWidth) / rect.width;
+      const ty = ((rawY - rect.top) * backingHeight) / rect.height;
+      if (Number.isFinite(tx)) x = tx;
+      if (Number.isFinite(ty)) y = ty;
+    }
+  }
+
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+  };
+}
+
+function normalizePointerType(value: unknown): PointerType {
+  return value === 'mouse' || value === 'touch' || value === 'pen' ? value : 'unknown';
+}
+
+/** 事件时间戳：优先 `timeStamp`，其次 `timeStampMs`，均非有限时归一化为 0。 */
+function readEventTimestamp(record: Record<string, unknown>): number {
+  const primary = readFiniteNumber(record.timeStamp);
+  if (primary !== null) return primary;
+  const secondary = readFiniteNumber(record.timeStampMs);
+  if (secondary !== null) return secondary;
+  return 0;
+}
+
+function normalizePointerInput(
+  phase: PointerPhase,
+  rawEvent: unknown,
+  canvas: unknown,
+): PointerInputEvent {
+  const record = isRecord(rawEvent) ? rawEvent : {};
+  const rawPointerId = readFiniteNumber(record.pointerId);
+  const pointerId =
+    rawPointerId !== null && Number.isSafeInteger(rawPointerId) && rawPointerId >= 0 ? rawPointerId : 0;
+  const pointerType = normalizePointerType(record.pointerType);
+  const { x, y } = toCanvasPoint(record, canvas);
+
+  let button = -1;
+  if (phase === 'down' || phase === 'up') {
+    const rawButton = readFiniteNumber(record.button);
+    button =
+      rawButton !== null && Number.isSafeInteger(rawButton) && rawButton >= 0 && rawButton <= 30
+        ? rawButton
+        : 0;
+  }
+
+  let buttons = 0;
+  const rawButtons = readFiniteNumber(record.buttons);
+  if (
+    rawButtons !== null &&
+    Number.isSafeInteger(rawButtons) &&
+    rawButtons >= 0 &&
+    rawButtons <= 0x7fffffff
+  ) {
+    buttons = rawButtons;
+  }
+  // 触摸 down 的 button 为 0：保证 buttons 至少含主触点位，避免上层看不到按下状态。
+  if (phase === 'down' && pointerType === 'touch' && (buttons & 1) === 0) {
+    buttons |= 1;
+  }
+
+  let pressure = 0;
+  const rawPressure = readFiniteNumber(record.pressure);
+  if (rawPressure !== null) pressure = Math.min(1, Math.max(0, rawPressure));
+
+  return {
+    kind: 'pointer',
+    pointerId,
+    pointerType,
+    phase,
+    x,
+    y,
+    button,
+    buttons,
+    pressure,
+    timestampMs: readEventTimestamp(record),
+  };
+}
+
+function normalizeKeyInput(phase: KeyPhase, rawEvent: unknown): KeyInputEvent | null {
+  const record = isRecord(rawEvent) ? rawEvent : {};
+  const code = nonEmptyString(record.code) ?? nonEmptyString(record.key);
+  if (code === null) return null;
+  return {
+    kind: 'key',
+    phase,
+    code,
+    key: typeof record.key === 'string' ? record.key : '',
+    repeat: typeof record.repeat === 'boolean' ? record.repeat : false,
+    timestampMs: readEventTimestamp(record),
+  };
+}
+
+function normalizeWheelInput(rawEvent: unknown, canvas: unknown): WheelInputEvent {
+  const record = isRecord(rawEvent) ? rawEvent : {};
+  const { x, y } = toCanvasPoint(record, canvas);
+  return {
+    kind: 'wheel',
+    deltaX: readFiniteNumber(record.deltaX) ?? 0,
+    deltaY: readFiniteNumber(record.deltaY) ?? 0,
+    x,
+    y,
+    timestampMs: readEventTimestamp(record),
+  };
+}
+
+/**
+ * Browser 输入归一化（ADR-0023）。
+ *
+ * 事件源优先 canvas（若可 addEventListener），否则 window，再退 document；
+ * 键盘优先 window，其次 document，再退 canvas。无任何事件源时 capabilities 全 false，
+ * `onInput` 抛 `CAPABILITY_UNAVAILABLE`。
+ *
+ * - 惰性 attach：首个 `onInput` 订阅时注册事件监听；最后一个取消时全部移除。
+ * - `wheel` 不调用 `preventDefault()`（策略留给游戏 / UI 层）。
+ * - 监听器异常直接传播（与 `EventBus.emit` 一致，不吞错）。
+ * - capabilities 动态反映当前事件源；不强制创建 canvas（只读已注入 / 已存在的 canvas）。
+ */
+class BrowserInputPlatform implements InputPlatform {
+  private readonly subscriptions = new Set<{ readonly listener: (event: InputEvent) => void }>();
+  private attached: Array<{
+    readonly target: BrowserEventTargetLike;
+    readonly type: string;
+    readonly listener: BrowserEventListener;
+  }> = [];
+
+  constructor(private readonly env: BrowserInputEnvironment) {}
+
+  get capabilities(): InputCapabilities {
+    const targets = this.resolveTargets();
+    const hasAny = targets.pointer !== null || targets.keyboard !== null || targets.wheel !== null;
+    if (!hasAny) {
+      return { pointer: false, touch: false, keyboard: false, wheel: false, multiTouch: false };
+    }
+    const touch = targets.pointer !== null && this.hasTouchSupport();
+    return {
+      pointer: targets.pointer !== null,
+      touch,
+      keyboard: targets.keyboard !== null,
+      wheel: targets.wheel !== null,
+      // 多点触控由 pointer 事件流承载；没有触摸硬件或没有 pointer 事件源时如实为 false。
+      multiTouch: touch,
+    };
+  }
+
+  onInput(listener: (event: InputEvent) => void): Unsubscribe {
+    const targets = this.resolveTargets();
+    if (targets.pointer === null && targets.keyboard === null && targets.wheel === null) {
+      throw capabilityUnavailable(
+        'input',
+        'browser environment does not provide an input event source',
+        '在真实浏览器中运行，或注入带 addEventListener 的 fake window / document / canvas；确定性测试可使用 HeadlessInputPlatform',
+      );
+    }
+    const entry = { listener };
+    this.subscriptions.add(entry);
+    if (this.subscriptions.size === 1) this.attach(targets);
+
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.subscriptions.delete(entry);
+      if (this.subscriptions.size === 0) this.detach();
+    };
+  }
+
+  private resolveTargets(): ResolvedInputTargets {
+    const canvas = this.env.getCanvas();
+    const canvasTarget = isEventTargetLike(canvas) ? canvas : null;
+    const winTarget = isEventTargetLike(this.env.win) ? this.env.win : null;
+    const docTarget = isEventTargetLike(this.env.doc) ? this.env.doc : null;
+    const pointer = canvasTarget ?? winTarget ?? docTarget;
+    return {
+      pointer,
+      wheel: pointer,
+      keyboard: winTarget ?? docTarget ?? canvasTarget,
+    };
+  }
+
+  private hasTouchSupport(): boolean {
+    const candidates: unknown[] = [this.env.win, this.env.doc, this.env.getCanvas()];
+    for (const candidate of candidates) {
+      if (isRecord(candidate) && 'ontouchstart' in candidate) return true;
+    }
+    const maxTouchPoints = this.env.nav?.maxTouchPoints;
+    return typeof maxTouchPoints === 'number' && Number.isFinite(maxTouchPoints) && maxTouchPoints > 0;
+  }
+
+  private attach(targets: ResolvedInputTargets): void {
+    const listen = (
+      target: BrowserEventTargetLike | null,
+      type: string,
+      listener: BrowserEventListener,
+    ): void => {
+      if (target === null) return;
+      target.addEventListener(type, listener);
+      this.attached.push({ target, type, listener });
+    };
+
+    if (targets.pointer !== null) {
+      listen(targets.pointer, 'pointerdown', (event) => this.dispatchPointer('down', event));
+      listen(targets.pointer, 'pointermove', (event) => this.dispatchPointer('move', event));
+      listen(targets.pointer, 'pointerup', (event) => this.dispatchPointer('up', event));
+      listen(targets.pointer, 'pointercancel', (event) => this.dispatchPointer('cancel', event));
+    }
+    if (targets.wheel !== null) {
+      listen(targets.wheel, 'wheel', (event) => this.dispatchWheel(event));
+    }
+    if (targets.keyboard !== null) {
+      listen(targets.keyboard, 'keydown', (event) => this.dispatchKey('down', event));
+      listen(targets.keyboard, 'keyup', (event) => this.dispatchKey('up', event));
+    }
+  }
+
+  private detach(): void {
+    for (const entry of this.attached) {
+      entry.target.removeEventListener(entry.type, entry.listener);
+    }
+    this.attached = [];
+  }
+
+  private dispatch(event: InputEvent): void {
+    for (const entry of [...this.subscriptions]) entry.listener(event);
+  }
+
+  private dispatchPointer(phase: PointerPhase, rawEvent: unknown): void {
+    this.dispatch(normalizePointerInput(phase, rawEvent, this.env.getCanvas()));
+  }
+
+  private dispatchKey(phase: KeyPhase, rawEvent: unknown): void {
+    const event = normalizeKeyInput(phase, rawEvent);
+    if (event !== null) this.dispatch(event);
+  }
+
+  private dispatchWheel(rawEvent: unknown): void {
+    this.dispatch(normalizeWheelInput(rawEvent, this.env.getCanvas()));
+  }
+}
+
 // ── StoragePlatform ───────────────────────────────────────────────
 
 /** localStorage 异步包装；JSON 语义与 Headless `MemoryStorage` 一致。 */
@@ -688,6 +1024,17 @@ class BrowserGraphicsPlatform implements GraphicsPlatform {
 
   constructor(private readonly deps: BrowserGraphicsPlatformDeps) {}
 
+  /**
+   * 只读查看已缓存 / 已存在的上屏 canvas，不创建新 canvas。
+   * 供输入平台做坐标换算与事件目标探测（避免输入初始化强制创建 canvas）。
+   */
+  peekScreenCanvas(): CanvasLike | null {
+    if (this.cachedScreenCanvas !== null) return this.cachedScreenCanvas;
+    if (this.deps.screenCanvas !== undefined) return this.deps.screenCanvas;
+    const existing = this.deps.doc?.getElementById?.('game-canvas');
+    return isCanvasLike(existing) ? existing : null;
+  }
+
   getScreenCanvas(): CanvasLike {
     if (this.cachedScreenCanvas !== null) return this.cachedScreenCanvas;
 
@@ -821,6 +1168,7 @@ export class BrowserPlatform implements Platform {
   readonly storage: StoragePlatform;
   readonly fs: FilePlatform;
   readonly net: NetworkPlatform;
+  readonly input: InputPlatform;
 
   private readonly win: BrowserWindowLike | null;
   private readonly devicePixelRatioOption: number | undefined;
@@ -877,14 +1225,29 @@ export class BrowserPlatform implements Platform {
     this.net = new BrowserNetworkPlatform(fetchImpl);
 
     const getScreenInfo = (): ScreenInfo => this.readScreenInfo();
-    this.graphics = new BrowserGraphicsPlatform({
+    const graphics = new BrowserGraphicsPlatform({
       doc,
       nav,
       screenCanvas: options.screenCanvas ?? undefined,
       createImage: options.createImage ?? undefined,
       getScreenInfo,
     });
+    this.graphics = graphics;
     this.lifecycle = new BrowserLifecyclePlatform(getScreenInfo, doc, win);
+
+    const resolveInputCanvas = (): CanvasLike | null => {
+      if (options.screenCanvas === null) return null;
+      if (options.screenCanvas !== undefined) {
+        return isRecord(options.screenCanvas) ? options.screenCanvas : null;
+      }
+      return graphics.peekScreenCanvas();
+    };
+    this.input = new BrowserInputPlatform({
+      win,
+      doc,
+      nav,
+      getCanvas: resolveInputCanvas,
+    });
   }
 
   private readScreenInfo(): ScreenInfo {

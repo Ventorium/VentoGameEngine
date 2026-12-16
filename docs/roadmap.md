@@ -1,6 +1,6 @@
 # 路线图与进度
 
-> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（G2d readPixels / 截图 / context loss 事件、Browser Platform Adapter 最小实现、真实浏览器像素验证、RenderGraph × TransientTargetPool 集成已完成；下一步 Sprite / Camera / 基础输入 / WebGPU 后端）**
+> 更新日期：2026-12-16 ｜ 当前阶段：**P0 已收口；P1 进行中（G2d/G3 最小切片、Sprite / Sprite Batch、正交 Camera、基础输入、微信小游戏 bundler spike 已完成；下一步 WebGPU 后端 L0 / 双后端 golden image / PC Web + 手机 H5 Demo）**
 
 ## 优先级原则
 
@@ -47,7 +47,7 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] `vento inspect --json` 输出机器可读的项目结构
 - [x] CLI 完成"创建场景 → 添加实体 → 添加组件 → 校验 → 回滚"闭环（端到端测试通过）；MCP 同款闭环移出 P0
 - [x] **Headless 引擎能跑完整帧循环：创建场景 → 添加实体 → 固定步进推进 → 序列化回写 → 再次加载结果一致**（`bun run example:headless`）
-- [x] 所有命令在无 GPU 环境可运行（`bun test` 935 passed / 0 failed，含 P1 切片与验收测试）
+- [x] 所有命令在无 GPU 环境可运行（`bun test` 1044 passed / 0 failed，含 P1 切片与验收测试）
 
 > P0 **不碰渲染**，纯 Node/Bun 可跑通并测试。风险最低，且立刻验证核心定位。
 >
@@ -87,21 +87,21 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **TransientTargetPool**（独立模块：按描述符跨帧复用、同帧不复用刚释放目标、显式销毁、统计；已通过 ADR-0021 接入 RenderGraph）
 - [x] **着色器工具链**：WGSL linter + 构建期 naga 31.0.1 转译 GLSL ES 3.00 + binding meta（`tools/shader-compiler`、`tools/build-shaders.ts`、最小 fixtures；[ADR-0008](adr/0008-wgsl-single-source.md)）
 - [ ] Texture / Shader / Buffer（描述符与句柄已落地；WebGL2 资源 / 管线 / 绘制已实现（G2b/G2c），WebGPU 待补）
-- [ ] Sprite + Sprite Batch
-- [ ] Camera（正交）
+- [x] **Sprite + Sprite Batch**（2026-12-16，[ADR-0022](adr/0022-2d-camera-and-sprite-batch.md)）：`assets/shaders/sprite-batch.wgsl`（WGSL 唯一来源；`tools/build-engine-shaders.ts` 构建期 naga 转译）、`packages/renderer-2d` 的 `SpriteBatch`（顶点布局 pos/uv/tint 32B；相邻同纹理合并、不同/非相邻不重排、超上限拆块；`writeBuffer` UBO/顶点 + `drawIndexed`；自有资源显式 dispose；不拥有纹理）；Null + fake GL 测试 21 项与可运行示例 `bun run example:sprite`
+- [x] **Camera（正交）**（2026-12-16，[ADR-0022](adr/0022-2d-camera-and-sprite-batch.md)）：`OrthographicCamera2D`（世界 y 向下 / 屏幕左上原点；position / zoom / rotation / resize；列主序 `getViewProjectionMatrix`、`worldToScreen` / `screenToWorld`、`getVisibleBounds`）；测试 9 项（含旋转/缩放解析案例与非法参数）
 - [x] Scene / Entity / Transform（P0 已交付）
-- [ ] 基础输入
+- [x] **基础输入**（2026-12-16，[ADR-0023](adr/0023-input-platform-and-state.md)）：`Platform.input: InputPlatform`（`PointerInputEvent` / `KeyInputEvent` / `WheelInputEvent` / `InputCapabilities`）；Browser 惰性监听 + 坐标换算 + 能力如实；`HeadlessInputPlatform` 脚本注入（capabilities 全 false）；`@ventogame/input` 的 `InputState`（key/pointer 持续 + 单帧边沿 + 多触点快照 + wheel 累计 + 事件缓冲 + `endFrame` / `reset`）与 `bindPlatformInput`；测试 101 项组合（含 Browser/Headless 归一化与 InputState）；`InputState` 不自动挂 Engine（装配层每帧 `endFrame`）
 - [ ] Browser Platform Adapter
-- [ ] **Spike：验证 Bun bundler 产出能否在微信小游戏跑通**
+- [x] **Spike：验证 Bun bundler 产出能否在微信小游戏跑通**（2026-12-16）：`tools/spikes/wechat-bundle/`（Bun.build `format:'cjs'` + `node:vm` 模拟微信沙箱 + `--json` / `--out` / 清理）；最小入口使用 `@ventogame/core`，首次 `wx.createCanvas()` 缓存上屏画布、全局 `requestAnimationFrame` 运行 5 帧；`game.js` 8485 B（≤2MB）、无 Node 内建 / 无外部 import / 无 require / 无 eval；23/23 检查通过、`tests/wechat-bundle-spike.test.ts` 26 项；证据等级 1（模拟沙箱，非微信开发者工具/真机）；镜像事实与待核验项记录于目录 README
 - [ ] **双后端 golden image 一致性测试框架**
 
 > **P1 进度（2026-12-16）**：`packages/graphics` 已落地后端无关 Renderer API（RenderTarget / 句柄 / PassEncoder / BindGroup / writeBuffer / writeTexture / viewport / scissor）、
 > Capability 集合与 L0–L3 Feature Level 推导、Null 后端与状态机、RenderTarget 抽象、RenderGraph（依赖排序 / 单项 Capability 降级 / clear / 降级事件默认经 `device.events` / target-input 重叠与归属存活校验）、
 > L0 命令流 id 化（ADR-0015）、独立 TransientTargetPool；最小构建期着色器链（`bun run build:shaders`，naga 31.0.1，产物 gitignore）；
 > 着色器阶段化 / 顶点对应 / writeTexture / 帧状态机 / colorTexture（ADR-0016/0017/0018）；G0/G1/G2a：DOM-free WebGL2 context + fake GL + 能力/限制探测、naga meta loader、capability 求交、绑定 limits / 分配契约、四类纹理 kind；G2b：WebGL2 资源与管线（buffer / texture / sampler / shader / pipeline / BindGroup / FBO RenderTarget / colorTexture / resize / destroy / context loss 终态；`api/validation.ts` 单份校验）；G2c：WebGL2 draw 与状态（帧状态机、Pass / viewport / scissor、blend / cull / depth、动态 VAO、draw / drawIndexed / instancing、UBO + sampler 绑定、baseVertex / firstInstance 仿真、索引偏移对齐；[ADR-0019](adr/0019-renderer-l0-draw-contract.md)）；Engine 可选 `EngineRenderer` 渲染回调（渲染实现由调用方注入，engine 不依赖 graphics）。
-> 累计 **935** 项 TS 测试（60 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`；
+> 累计 **1044** 项 TS 测试（65 文件）、`cargo test --workspace` 12 passed，示例 `bun run example:graphics`、`bun run example:sprite`；
 > 真实浏览器验证：`bun run tools/spikes/webgl2-pixels/run.ts --json`（Chrome 159 headless，ANGLE Metal 与 SwiftShader 均 **11/11 通过**：FBO / UBO / texture+sampler / viewport / scissor / blend / depth / 多 Pass `colorTexture` / resize / `readPixels`；`tests/webgl2-pixels-spike.test.ts` 14 项静态契约；证据等级 2，不等于真机）；`tools/spikes/webgl2-smoke` 保留 context / limits / stride 证据。
-> **下一组切片**：G2d + G3 最小切片已完成（2026-12-16）——`readPixels` / PNG screenshot / context loss 事件、Browser Platform Adapter 最小图形与平台能力、真实浏览器像素自动化、TransientTargetPool × RenderGraph 集成；真实 naga meta 跨阶段共享 UBO 问题已修复并锁定（`PlannedUniformBlock.glslNames` + 逐阶段 block index 绑定）。接下来 P1 剩余：Sprite + Sprite Batch、Camera（正交）、基础输入、输入 / 音频 Platform 接口、WebGPU 后端（L0 起步）、双后端 golden image 框架、微信小游戏 bundler spike、PC Web / 手机 H5 Demo；`context restore` 与真机验证继续后置。
+> **下一组切片**：2D 渲染基础与输入已完成（2026-12-16）——`@ventogame/renderer-2d`（正交相机 + SpriteBatch + 构建期 WGSL sprite 着色器）、`@ventogame/input`（InputState）与 Platform `InputPlatform`（Browser/Headless）、微信小游戏 bundler spike（模拟沙箱等级 1）。接下来 P1 剩余：音频 Platform 接口、WebGPU 后端（L0 起步）、双后端 golden image 一致性框架、PC Web + 手机 H5 可运行 Demo、Sprite 真实浏览器像素验证、输入/音频真机验证；`context restore`、微信/抖音/Android 真机与完整 BrowserAdapter 能力继续后置。
 
 验收：
 
@@ -253,13 +253,14 @@ P0–P3 交付引擎本体（Core / Platform / Scene / Engine / 渲染 / 资源 
 - [x] **P1 切片 G2b — WebGL2 资源与管线（含 drift-audit-6 六项前置）**（2026-12-16）：`api/validation.ts` 收敛 Null 与 WebGL2 共用的描述校验；`webgl2/binding-plan.ts` 落实 BindingPlan / 纹理 kind 设备门控 / UBO 范围对齐，`resolveWebGL2DeviceLimits` 把 anisotropy 纳入 implemented profile，`resolveTextureWriteLayout` 统一 `bytesPerRow` / `UNPACK_ROW_LENGTH` 语义，07 §13 补内置变量语义与 context loss 终态规则；`webgl2/device.ts` + `webgl2/render-target.ts` + `webgl2/formats.ts` 实现 `WebGL2GraphicsDevice`（资源 / 管线 / BindGroup / FBO RenderTarget / colorTexture / resize 失败回滚 / destroy / context loss 终态；帧接口如实报 `CAPABILITY_UNAVAILABLE` 留给 G2c/G2d）；fake GL 单测 38 项（含失败清理无 GL 对象泄漏）。全量 `bun test` 750 passed / 0 failed（50 文件）。
 - [x] **P1 切片 G2c — WebGL2 draw / 帧状态机 / RenderGraph 校验 / Engine 渲染回调**（2026-12-16）：`webgl2/pass-encoder.ts`、`webgl2/device.ts`、`webgl2/formats.ts`、`api/validation.ts`、`api/render-graph.ts`、`packages/engine/src/engine.ts`；[ADR-0019](adr/0019-renderer-l0-draw-contract.md)；`tests/webgl2-draw.test.ts` 30 项 + `tests/verification-round7-g2c.test.ts` 30 项 + `tests/engine-render.test.ts` 6 项；全量 `bun test` 832 passed / 0 failed（54 文件）。
 - [x] **P1 切片 G2d + G3 最小切片 — 像素回读 / 截图 / context 事件 / Browser Platform Adapter / 真实浏览器像素 / TransientTargetPool 集成**（2026-12-16）：[ADR-0020](adr/0020-l0-pixel-readback-and-screenshot.md)（`readPixels` / `encodePngRgba8` / `captureScreenshot` / `GRAPHICS_CONTEXT_LOST` / present-abort 语义）、[ADR-0021](adr/0021-rendergraph-transient-targets.md)（`TransientTargetSpec` / `transientPool` / 自动生命周期）、`packages/platform/src/browser.ts` + `types.ts` `GraphicsPlatform`、`tools/spikes/webgl2-pixels/`（真实 headless Chrome 像素验证 11/11，Metal 与 SwiftShader 一致）；修复真实 naga meta 跨阶段共享 UBO（`PlannedUniformBlock.glslNames`，`tests/webgl2-shared-ubo.test.ts` 4 项）。新增测试：readPixels 16、screenshot 11、transient 22、browser platform 36、pixel spike static 14、shared UBO 4；全量 `bun test` 935 passed / 0 failed（60 文件），`bun run typecheck` 通过。
+- [x] **P1 切片 — 2D 渲染基础 / 基础输入 / 微信 bundler spike**（2026-12-16）：[ADR-0022](adr/0022-2d-camera-and-sprite-batch.md)（`OrthographicCamera2D` + `SpriteBatch` + `assets/shaders/sprite-batch.wgsl` + `tools/build-engine-shaders.ts` + `examples/sprite-batch-null`）、[ADR-0023](adr/0023-input-platform-and-state.md)（Platform `InputPlatform` + Browser/Headless 输入 + `@ventogame/input` `InputState`）、`tools/spikes/wechat-bundle/`（Bun CJS 打包 + 模拟微信沙箱，23/23 检查，等级 1 非真机）。新增测试：camera 9、sprite-batch 21、platform/input 101、wechat spike 26；全量 `bun test` 1044 passed / 0 failed（65 文件），`bun run typecheck` 通过。
 - [x] **P0 切片 A — Schema 基础层**（[ADR-0014](adr/0014-schema-foundation.md)）：`specs/` 8 份 Schema、手写 JSON Schema 子集校验器（不支持关键字即报错）、规范化 JSON 序列化器 + 手写严格解析器（重复 key / 行列号）、UID 注册表、Schema → TS 类型生成（`bun run gen:schema-types` / `check:schema-types`）
 - [x] **P0 切片 B — Platform Services 接口层**：`packages/platform-services` 14 个类型文件，运行时导出仅常量表 + 2 个纯类型守卫；广告四态、Capability 如实表达缺失、无任何渠道名与实现
 
 - [x] 需求文档 v0.1.0 审视（[review/2026-12-14-solution-review.md](review/2026-12-14-solution-review.md)）
 - [x] 第二轮方案审视（[review/2026-12-15-solution-review-2.md](review/2026-12-15-solution-review-2.md)）
 - [x] 架构文档体系（`docs/architecture/` 00–09）
-- [x] ADR 0001–0021（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成）
+- [x] ADR 0001–0023（0002 已被 0007 替代；0009 被 0012 修正；0011 于 2026-12-15 收紧；**0013 调整商业化实施节奏**；0014 落地 Schema 基础层；**0015 澄清 RenderGraph 序列化边界**；0016 着色器阶段化；0017 帧生命周期与 RenderTarget 存活；0018 RenderTarget 颜色纹理出口；0019 Renderer API L0 绘制语义；0020 L0 像素回读与截图；0021 RenderGraph 与 TransientTargetPool 集成；0022 2D 正交相机与 Sprite Batch；0023 输入抽象与 InputState）
 - [x] 平台约束核验：微信小游戏（官方文档，含 WebGPU / 广告 / 更新 / 合规 / 官方引擎适配方案）、抖音小游戏（部分官方文档）、Web/Android（WebGPU 矩阵）、**Web 端广告能力（三类来源 + 逐渠道 API + 政策约束）**
 - [x] **微信小游戏官方文档全量本地镜像**（1849 页 / 5.76 MB，抓官方 Markdown 端点；工具 `tools/fetch-wechat-docs.ts`；位置 `docs/vendor/wechat-minigame/`）
 - [x] AGENTS.md

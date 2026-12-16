@@ -246,6 +246,13 @@ describe('BrowserPlatform 基本属性与能力', () => {
       accurateGpuMemory: false,
     });
     expect(platform.location).toEqual({ href: 'https://example.test/game' });
+    expect(platform.input.capabilities).toEqual({
+      pointer: true,
+      touch: false,
+      keyboard: true,
+      wheel: true,
+      multiTouch: false,
+    });
   });
 
   test('worker capability 按 Worker 构造器是否存在', () => {
@@ -290,6 +297,13 @@ describe('BrowserPlatform 基本属性与能力', () => {
     expect(platform.capabilities.worker).toBe(false);
     expect(platform.capabilities.packageFiles).toBe(false);
     expect(platform.capabilities.userFileSystem).toBe(false);
+    expect(platform.input.capabilities).toEqual({
+      pointer: false,
+      touch: false,
+      keyboard: false,
+      wheel: false,
+      multiTouch: false,
+    });
 
     const storageErr = await captureRejection(platform.storage.get('slot'));
     expect(storageErr.code).toBe('CAPABILITY_UNAVAILABLE');
