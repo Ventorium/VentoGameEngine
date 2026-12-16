@@ -73,4 +73,5 @@ WebGPU 是首选后端，但 `packages/graphics` 目前只有 WebGL2 与 Null �
 
 ## 实现状态
 
-- 2026-12-16：契约定稿，随 G4a 落地：`packages/graphics/src/webgpu/context.ts`、`capabilities.ts`、`formats.ts`（如需要）、`tests/fixtures/webgpu-fake-device.ts`、`tests/webgpu-probe.test.ts`；`GraphicsDevice` WebGPU 后端与真实浏览器/真机验证属 G4b+。
+- 2026-12-16：契约定稿，G4a 已落地：`packages/graphics/src/webgpu/context.ts`、`capabilities.ts`、`tests/fixtures/webgpu-fake-device.ts`、`tests/webgpu-probe.test.ts`（32 项）；`tests/graphics-boundary-static.test.ts` 通过。
+- 2026-12-16：**G4b-1 资源 / 着色器 / 管线 / BindGroup 层已落地**：扩展 `context.ts` 强类型描述符、`constants.ts`、`formats.ts`、`resources.ts`（`WebGPUResources`），fake WebGPU 夹具扩展记录/失败注入；`tests/webgpu-resources.test.ts` 40 项 + `tests/webgpu-bindings.test.ts` 22 项。仅 fake WebGPU 证据（等级 1）。`WebGPUDevice`（帧状态机 / RenderPassEncoder / draw / RenderTarget / 屏幕目标 / readPixels / screenshot）、mipmap 生成与真实 WebGPU 浏览器/真机验证属 **G4b-2+**，尚未实现。

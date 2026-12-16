@@ -13,11 +13,19 @@
  * - 网络能力**如实缺失**：调用返回 `CAPABILITY_UNAVAILABLE`，不提供假实现。
  * - 输入能力**如实缺失**：`HeadlessInputPlatform.capabilities` 全为 `false`；
  *   `emit` / `emitPointer` / `emitKey` / `emitWheel` 仅用于确定性测试脚本注入。
+ * - 音频能力**如实缺失**：`HeadlessAudioPlatform.capabilities` 全为 `false`、
+ *   `maxConcurrentVoices: 0`；创建播放器与解码均抛 `CAPABILITY_UNAVAILABLE`，
+ *   不提供假播放器（测试需要音频时注入独立的 fake `AudioPlatform`）。
  */
 
 import { EngineError, VirtualClock, type Unsubscribe } from '@ventogame/core';
 
 import type {
+  AudioBufferLike,
+  AudioBufferPlayer,
+  AudioCapabilities,
+  AudioPlatform,
+  AudioStreamPlayer,
   CanvasLike,
   FilePlatform,
   FileScope,
@@ -252,6 +260,51 @@ export class MemoryFileSystem implements FilePlatform {
   }
 }
 
+const HEADLESS_AUDIO_CAPABILITIES: AudioCapabilities = Object.freeze({
+  streamPlayback: false,
+  bufferPlayback: false,
+  decode: false,
+  webAudio: false,
+  maxConcurrentVoices: 0,
+});
+
+/**
+ * Headless 音频平台：模拟环境没有音频硬件 / 解码能力，能力如实全为 `false`、
+ * voice 预算为 `0`。
+ *
+ * 所有工厂与解码都抛 `CAPABILITY_UNAVAILABLE`（带 hint），不返回空对象或假播放器；
+ * 测试需要可控音频时注入独立的 fake `AudioPlatform`，不要把脚本注入当作真实能力。
+ */
+export class HeadlessAudioPlatform implements AudioPlatform {
+  readonly capabilities: AudioCapabilities = HEADLESS_AUDIO_CAPABILITIES;
+  readonly maxConcurrentVoices = 0;
+
+  constructor() {
+    Object.freeze(this);
+  }
+
+  createStreamPlayer(): AudioStreamPlayer {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform has no audio stream playback capability', {
+      details: { capability: 'audio.streamPlayback' },
+      hint: 'Headless 无音频硬件；请在 Browser 或真实平台运行，或注入 FakeAudioPlatform 做确定性测试',
+    });
+  }
+
+  createBufferPlayer(): AudioBufferPlayer {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform has no audio buffer playback capability', {
+      details: { capability: 'audio.bufferPlayback' },
+      hint: 'Headless 无音频硬件；请在 Browser 或真实平台运行，或注入 FakeAudioPlatform 做确定性测试',
+    });
+  }
+
+  async decodeAudioData(_data: ArrayBuffer): Promise<AudioBufferLike> {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform has no audio decode capability', {
+      details: { capability: 'audio.decode' },
+      hint: 'Headless 无音频解码实现；请在 Browser 或真实平台运行，或注入 FakeAudioPlatform 做确定性测试',
+    });
+  }
+}
+
 /**
  * 无图形能力的平台 stub：如实表达 headless 无显示、无 GPU。
  *
@@ -395,6 +448,7 @@ export class HeadlessPlatform implements Platform {
   readonly fs: MemoryFileSystem;
   readonly net = new NullNetwork();
   readonly graphics: HeadlessGraphicsPlatform;
+  readonly audio: HeadlessAudioPlatform;
   readonly input: HeadlessInputPlatform;
 
   private currentScreen: ScreenInfo;
@@ -406,6 +460,7 @@ export class HeadlessPlatform implements Platform {
     this.fs = new MemoryFileSystem(options);
     this.currentScreen = { ...DEFAULT_SCREEN, ...options.screen };
     this.graphics = new HeadlessGraphicsPlatform(() => this.currentScreen);
+    this.audio = new HeadlessAudioPlatform();
     this.input = new HeadlessInputPlatform();
   }
 

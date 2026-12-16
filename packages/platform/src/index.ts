@@ -1,4 +1,10 @@
 export type {
+  AudioBufferLike,
+  AudioBufferPlayer,
+  AudioCapabilities,
+  AudioPlatform,
+  AudioPlaybackState,
+  AudioStreamPlayer,
   CanvasLike,
   FilePlatform,
   FileScope,
@@ -33,6 +39,7 @@ export type {
 } from './types';
 
 export {
+  HeadlessAudioPlatform,
   HeadlessFramePlatform,
   HeadlessGraphicsPlatform,
   HeadlessInputPlatform,
@@ -46,6 +53,10 @@ export type { HeadlessPlatformOptions, MemoryFileSystemOptions } from './headles
 
 export { BrowserPlatform } from './browser';
 export type {
+  BrowserAudioBufferSourceLike,
+  BrowserAudioContextLike,
+  BrowserAudioElementLike,
+  BrowserAudioOptions,
   BrowserBodyLike,
   BrowserDocumentLike,
   BrowserEventListener,
@@ -53,6 +64,7 @@ export type {
   BrowserFetchInitLike,
   BrowserFetchLike,
   BrowserFetchResponseLike,
+  BrowserGainNodeLike,
   BrowserLocationLike,
   BrowserNavigatorLike,
   BrowserPlatformOptions,

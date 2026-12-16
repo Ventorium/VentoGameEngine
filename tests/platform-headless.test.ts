@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { EngineError } from '../packages/core/src/index';
 import {
+  HeadlessAudioPlatform,
   HeadlessPlatform,
   MemoryFileSystem,
   MemoryStorage,
@@ -126,6 +127,20 @@ describe('HeadlessPlatform', () => {
       wheel: false,
       multiTouch: false,
     });
+  });
+
+  test('audio 能力如实缺失：Platform.audio 为 HeadlessAudioPlatform', () => {
+    const platform = new HeadlessPlatform();
+    expect(platform.audio).toBeInstanceOf(HeadlessAudioPlatform);
+    expect(platform.audio).toBe(platform.audio);
+    expect(platform.audio.capabilities).toEqual({
+      streamPlayback: false,
+      bufferPlayback: false,
+      decode: false,
+      webAudio: false,
+      maxConcurrentVoices: 0,
+    });
+    expect(platform.audio.maxConcurrentVoices).toBe(0);
   });
 
   test('生命周期事件可手动触发，resize 更新屏幕信息', () => {

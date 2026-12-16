@@ -76,6 +76,7 @@ export interface GraphicsPlatform {
 
 ```ts
 export interface AudioPlatform {
+  readonly capabilities: AudioCapabilities; // streamPlayback / bufferPlayback / decode / webAudio / maxConcurrentVoices
   /** 流式播放：适合 BGM / 长音频。性能较低但不占内存。 */
   createStreamPlayer(): AudioStreamPlayer;
   /** 缓冲播放：适合短音效。性能好但占内存。 */
@@ -85,6 +86,8 @@ export interface AudioPlatform {
   readonly maxConcurrentVoices: number;
 }
 ```
+
+> **实现状态（2026-12-16）**：`Platform.audio` 已落地（`packages/platform/src/types.ts`、`headless.ts`、`browser.ts`；`tests/platform-audio.test.ts` 51 项）。`AudioCapabilities` 是能力权威（`AudioPlatform.capabilities` 与 `maxConcurrentVoices` 同值）；`AudioStreamPlayer` 额外提供 `state` / `disposed` / `lastError`（浏览器 `play()` 异步拒绝如 autoplay 无法同步抛出，记录到 `lastError` 并把状态回退）。`HeadlessAudioPlatform` 能力全 false、`maxConcurrentVoices: 0`，所有入口抛 `CAPABILITY_UNAVAILABLE` 不造假播放器；`BrowserPlatform` 通过注入 `window` / `options.audio` 或 `globalThis` 的构造器做**无副作用构造器探测**（不实例化 AudioContext/Audio），WebAudio 缓冲播放 + HTMLAudioElement 流式播放最小实现，懒创建共享 AudioContext、兼容 Promise/回调两种 `decodeAudioData`；浏览器 `maxConcurrentVoices` 默认 16 是引擎保守值而非平台硬上限，可配置。取消/恢复（`AudioContext.resume` / `close`）、voice 池抢占、自然结束事件、小游戏与 Android 音频适配留待后续 Runtime/平台切片。**注意**：`PlatformCapabilities` 不含图形/音频字段（避免 platform → graphics 依赖）；音频能力读 `Platform.audio.capabilities`，图形能力由 `probeGPU` + `GraphicsDevice.caps` 表达。
 
 平台约束（微信小游戏，已核验）：
 
@@ -171,6 +174,14 @@ export interface InputPlatform {
 - **Headless**：`HeadlessInputPlatform` 的 capabilities 全部为 `false`（不伪造硬件），提供 `emit / emitPointer / emitKey / emitWheel` 仅用于确定性测试注入。
 - **Runtime 输入状态**：`@ventogame/input` 的 `InputState` 消费规范事件，提供 key/pointer 持续状态、单帧 pressed/released 边沿、指针快照、wheel 帧累计与事件缓冲；`endFrame()` 清边沿/增量/缓冲，保留持续状态；`bindPlatformInput(platform.input, state)` 负责订阅。`InputState` 不自动挂入 `Engine`（装配层/Demo 每帧调用 `endFrame()`）。
 - 小游戏 / Android WebView 输入适配与 pointer capture、触摸手势、IME/文本输入不在当前切片；后续补齐不改变事件接口。
+
+
+### 2.8 音频平台实现要点（2026-12-16）
+
+- **Headless**：`HeadlessAudioPlatform` capabilities 全 `false`、`maxConcurrentVoices: 0`；`createStreamPlayer` / `createBufferPlayer` / `decodeAudioData` 均报 `CAPABILITY_UNAVAILABLE`（带 hint），不返回空对象或假播放器。
+- **Browser**：能力探测只读构造器/prototype（`AudioContext`/`webkitAudioContext` 的 `decodeAudioData` / `createBufferSource` / `createGain`、`Audio` 或注入 `createAudioElement`），不在 `BrowserPlatform` 构造时创建 AudioContext 或音频元素；无音频环境能力全 false。`decodeAudioData` 懒创建共享 AudioContext、兼容 Promise 与旧式回调、结果校验 `AudioBufferLike`（`sampleRate` / `numberOfChannels` / `duration` / `length`），失败包成 `INTERNAL`（保留 cause）；`AudioBufferPlayer` 每次 play 新建 source、复用 gain、apply volume/loop，重复 play 先停旧 source；`AudioStreamPlayer` 映射 src/play/pause/currentTime/volume/loop，`play()` 异步拒绝记入 `lastError` 并回退状态；`dispose()` 幂等，dispose 后操作 `INVALID_STATE`。
+- **真实限制**：浏览器无统一并发上限，`maxConcurrentVoices` 默认 16 只是引擎预算（不是平台承诺）；平台层不做 voice 限流/抢占（Runtime 音频池负责）；autoplay 与 `AudioContext.resume()` 需上层在用户手势后处理（当前未自动 resume/close）；`AudioBufferPlayer` 不监听 `onended`；微信 / 抖音 / Android 原生音频适配未实现。
+- **测试证据**：`tests/platform-audio.test.ts` 51 项（注入 fake 构造器/节点/元素，Bun 环境无真实音频硬件）；**不等于真机 / 浏览器实际发声验证**。
 
 ## 3. Capability 探测
 

@@ -11,10 +11,11 @@
  * 图形接口只提供平台级 Canvas / GPU 入口与 raw 上下文（`unknown`），不声明
  * DOM 类型，也不声称 raw 就是 `packages/graphics` 的 `WebGL2Context`；由上层
  * 适配器 / 渲染后端负责转换。输入事件归一化为 DOM-free 的规范事件（ADR-0023）；
- * 音频接口在后续切片引入。
+ * 音频按双轨（流式 / 缓冲）抽象（`docs/architecture/02-platform-adapter.md` §2.2）：
+ * 本切片提供 `AudioPlatform` 接口、Headless 如实缺失实现与 Browser 最小实现。
  */
 
-import type { Clock, Unsubscribe } from '@ventogame/core';
+import type { Clock, EngineError, Unsubscribe } from '@ventogame/core';
 
 export type PlatformType = 'browser' | 'android-webview' | 'wechat' | 'douyin' | 'headless';
 
@@ -289,6 +290,132 @@ export interface InputPlatform {
   onInput(listener: (event: InputEvent) => void): Unsubscribe;
 }
 
+// ── 音频（02 §2.2） ────────────────────────────────────────────────
+
+/** 音频播放器状态。 */
+export type AudioPlaybackState = 'idle' | 'playing' | 'paused' | 'stopped' | 'disposed';
+
+/**
+ * 平台音频能力：逐项如实反映当前平台实例可用的能力，不伪造。
+ *
+ * 与 `PlatformCapabilities` 分离，避免重复字段。`capabilities.maxConcurrentVoices`
+ * 是权威值，`AudioPlatform.maxConcurrentVoices` 必须与之同值；`0` 表示无音频能力。
+ * 平台是否提供 WebAudio 风格能力（`webAudio`）只是事实描述，不代表全部 WebAudio
+ * 功能已适配。
+ */
+export interface AudioCapabilities {
+  /** 流式长音频（BGM）播放是否可用（如 HTMLAudioElement / 小游戏 InnerAudioContext）。 */
+  readonly streamPlayback: boolean;
+  /** 解码后短音效缓冲播放是否可用（如 AudioBufferSourceNode）。 */
+  readonly bufferPlayback: boolean;
+  /** 是否能将音频数据解码为缓冲（decodeAudioData 可用）。 */
+  readonly decode: boolean;
+  /** 平台是否提供 WebAudio 风格音频图 / 低延迟能力（仅事实，不等于已实现）。 */
+  readonly webAudio: boolean;
+  /**
+   * 引擎 voice 池预算（`0` = 没有可用的缓冲 voice 预算：例如无音频能力或仅支持
+   * 流式播放）。
+   *
+   * 小游戏等平台若有硬上限，填平台上限；无统一上限的平台（如浏览器）填引擎保守
+   * 默认值或配置值，并在实现 JSDoc 标明其性质。本层不做限流，由 Runtime voice 池
+   * 使用该预算。
+   */
+  readonly maxConcurrentVoices: number;
+}
+
+/**
+ * 解码后音频缓冲的最小结构（DOM-free）。
+ *
+ * 字段名与 WebAudio `AudioBuffer` 一致（单位：`duration` 秒、`length` 采样帧数），
+ * 因此真实浏览器 `AudioBuffer` 可直接满足本接口而无需包装；平台原生缓冲对象在
+ * 真实实现中被原样透传。合成对象仅适用于测试或支持该结构的平台。
+ */
+export interface AudioBufferLike {
+  /** 采样率（Hz）。 */
+  readonly sampleRate: number;
+  /** 声道数。 */
+  readonly numberOfChannels: number;
+  /** 时长（秒）。 */
+  readonly duration: number;
+  /** 采样帧数。 */
+  readonly length: number;
+}
+
+/**
+ * 流式播放器：适合 BGM / 长音频（性能较低但不占内存）。
+ *
+ * 语义：
+ * - `play(src)` 的 `src` 必须是非空字符串，重复调用会重新开始播放；
+ * - `pause()` / `stop()` 幂等（未在播放时调用不抛错）；
+ * - `setVolume(volume)` 接受有限的 `0..1`，越界或非有限抛 `INVALID_ARGUMENT`（不 clamp）；
+ * - `setVolume` / `setLoop` 在 `play` 前调用会记录并应用到后续播放；
+ * - `dispose()` 幂等；dispose 后除读取 `state` / `disposed` / `lastError` 与再次
+ *   `dispose()` 外，所有操作抛 `INVALID_STATE`；
+ * - 某些平台 `play()` 是异步的（如浏览器 autoplay 策略拒绝）：同步 `void` 无法返回
+ *   该错误，实现应捕获并记录到 `lastError`，并把未真正开始的播放状态回退；调用方
+ *   可在下一次 `play()` 前检查 `lastError`。
+ */
+export interface AudioStreamPlayer {
+  readonly state: AudioPlaybackState;
+  readonly disposed: boolean;
+  /** 最近一次异步播放失败（如 autoplay 被拒绝）；无错误时为 null。 */
+  readonly lastError: EngineError | null;
+  play(src: string): void;
+  pause(): void;
+  stop(): void;
+  setVolume(volume: number): void;
+  setLoop(loop: boolean): void;
+  dispose(): void;
+}
+
+/**
+ * 缓冲播放器：适合短音效（性能好但占内存）；一个实例表示一个声部 / 播放器。
+ *
+ * 语义：
+ * - `play(buffer)` 校验缓冲元数据（`sampleRate > 0`、`numberOfChannels >= 1`、
+ *   `duration >= 0`、`length >= 1` 且均为有限数），非法抛 `INVALID_ARGUMENT`；
+ *   重复调用先停止当前 source 再重新开始；
+ * - `stop()` 幂等；`setVolume` / `setLoop` 规则与 `AudioStreamPlayer` 相同，并在
+ *   play 前记录、应用到后续播放；
+ * - `dispose()` 幂等；dispose 后除读取 `state` / `disposed` 与再次 `dispose()` 外，
+ *   所有操作抛 `INVALID_STATE`；
+ * - `state` 反映玩家 API 调用（idle / playing / stopped / disposed），不跟踪缓冲
+ *   自然播放结束（由 Runtime voice 池按 `duration` 与 `disposed` 管理等）。
+ */
+export interface AudioBufferPlayer {
+  readonly state: AudioPlaybackState;
+  readonly disposed: boolean;
+  play(buffer: AudioBufferLike): void;
+  stop(): void;
+  setVolume(volume: number): void;
+  setLoop(loop: boolean): void;
+  dispose(): void;
+}
+
+/**
+ * 音频平台（双轨：流式 / 缓冲 + 解码 + voice 预算）。
+ *
+ * - 能力缺失（`capabilities.*` 为 false / `maxConcurrentVoices === 0`）时，
+ *   对应方法 / 工厂必须抛 `CAPABILITY_UNAVAILABLE`（带 hint），不得静默 no-op 或
+ *   返回假播放器；
+ * - `maxConcurrentVoices` 与 `capabilities.maxConcurrentVoices` 同值（后者权威）；
+ *   平台层不强制限流，voice 池与优先级抢占由 Runtime 层按该预算实现；
+ * - `decodeAudioData` 输入必须是非空 `ArrayBuffer`，否则 `INVALID_ARGUMENT`；平台
+ *   原生解码失败映射为 `INTERNAL`（保留 `cause` 与 hint；core 暂无音频专用错误码）；
+ * - 缓冲对象（`AudioBufferLike`）不强制暴露 PCM 数据，原生对象由平台透传。
+ */
+export interface AudioPlatform {
+  readonly capabilities: AudioCapabilities;
+  /** 创建流式播放器；能力缺失抛 `CAPABILITY_UNAVAILABLE`。 */
+  createStreamPlayer(): AudioStreamPlayer;
+  /** 创建缓冲播放器；能力缺失抛 `CAPABILITY_UNAVAILABLE`。 */
+  createBufferPlayer(): AudioBufferPlayer;
+  /** 解码音频数据为缓冲；输入非法 `INVALID_ARGUMENT`，能力缺失 `CAPABILITY_UNAVAILABLE`。 */
+  decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike>;
+  /** 与 `capabilities.maxConcurrentVoices` 同值的 voice 预算。 */
+  readonly maxConcurrentVoices: number;
+}
+
 export interface Platform {
   readonly type: PlatformType;
   readonly info: PlatformInfo;
@@ -301,5 +428,6 @@ export interface Platform {
   readonly storage: StoragePlatform;
   readonly fs: FilePlatform;
   readonly net: NetworkPlatform;
+  readonly audio: AudioPlatform;
   readonly input: InputPlatform;
 }

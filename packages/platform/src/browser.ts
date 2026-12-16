@@ -18,6 +18,12 @@
 import { EngineError, SystemClock, type Clock, type Unsubscribe } from '@ventogame/core';
 
 import type {
+  AudioBufferLike,
+  AudioBufferPlayer,
+  AudioCapabilities,
+  AudioPlatform,
+  AudioPlaybackState,
+  AudioStreamPlayer,
   CanvasLike,
   FilePlatform,
   FileScope,
@@ -60,6 +66,10 @@ export interface BrowserWindowLike {
   cancelAnimationFrame?(id: number): void;
   addEventListener?(type: string, listener: BrowserEventListener): void;
   removeEventListener?(type: string, listener: BrowserEventListener): void;
+  /** 浏览器音频构造器（仅结构读取，不依赖 DOM lib）；也可通过 `audio` 选项注入。 */
+  readonly AudioContext?: unknown;
+  readonly webkitAudioContext?: unknown;
+  readonly Audio?: unknown;
 }
 
 export interface BrowserBodyLike {
@@ -127,6 +137,75 @@ export interface BrowserFetchInitLike {
 
 export type BrowserFetchLike = (url: string, init: BrowserFetchInitLike) => Promise<BrowserFetchResponseLike>;
 
+// ── 可注入的浏览器音频环境结构类型（不依赖 DOM lib） ────────────────
+
+/** 音频缓冲源节点最小结构（`AudioBufferSourceNode` 子集）。 */
+export interface BrowserAudioBufferSourceLike {
+  buffer: unknown;
+  loop: boolean;
+  connect(destination: unknown): unknown;
+  disconnect?(): void;
+  start(when?: number): void;
+  stop(when?: number): void;
+}
+
+/** 增益节点最小结构（`GainNode` 子集）。 */
+export interface BrowserGainNodeLike {
+  readonly gain: { value: number };
+  connect(destination: unknown): unknown;
+  disconnect?(): void;
+}
+
+/** 音频上下文最小结构（`AudioContext` / `webkitAudioContext` 子集）。 */
+export interface BrowserAudioContextLike {
+  readonly destination: unknown;
+  readonly state?: string;
+  createBufferSource?(): BrowserAudioBufferSourceLike;
+  createGain?(): BrowserGainNodeLike;
+  /** 现代浏览器返回 Promise；旧式回调实现通过 `success` / `error` 回调返回。 */
+  decodeAudioData?(
+    data: ArrayBuffer,
+    success?: (buffer: unknown) => void,
+    error?: (error: unknown) => void,
+  ): unknown;
+  resume?(): unknown;
+  close?(): unknown;
+}
+
+/** HTML 音频元素最小结构（`HTMLAudioElement` 子集）。 */
+export interface BrowserAudioElementLike {
+  src: string;
+  currentTime?: number;
+  volume?: number;
+  loop?: boolean;
+  play(): unknown;
+  pause(): void;
+  removeAttribute?(name: string): void;
+}
+
+/**
+ * 浏览器音频注入项。
+ *
+ * 字段为 `undefined` 时回退到注入的 window（不再读 globalThis，保证 Bun 测试隔离）
+ * 或（未提供 window 时）globalThis；显式 `null` 表示禁用对应能力。
+ * 整个 `BrowserPlatformOptions.audio` 为 `null` 时禁用全部音频能力。
+ */
+export interface BrowserAudioOptions {
+  /** `AudioContext` 构造器（或等价类）。 */
+  readonly audioContextCtor?: unknown | null;
+  /** 旧 Safari 的 `webkitAudioContext` 构造器。 */
+  readonly webkitAudioContextCtor?: unknown | null;
+  /** HTML 音频元素构造器（`Audio`）。 */
+  readonly audioElementCtor?: unknown | null;
+  /** 音频元素工厂（优先于构造器）。 */
+  readonly createAudioElement?: (() => BrowserAudioElementLike) | null;
+  /**
+   * 引擎 voice 池预算（正整数）；省略时在缓冲播放可用时取保守默认值 16
+   * （**不是**浏览器平台硬上限）。`bufferPlayback` 不可用时实际值恒为 0。
+   */
+  readonly maxConcurrentVoices?: number;
+}
+
 /**
  * BrowserPlatform 构造选项 / 可注入环境。
  *
@@ -150,6 +229,8 @@ export interface BrowserPlatformOptions {
   readonly screenCanvas?: CanvasLike | null;
   /** 注入图片工厂（优先于 `document.createElement('img')`）。 */
   readonly createImage?: (() => ImageLike) | null;
+  /** 音频构造器 / 工厂 / voice 预算注入；`null` 表示禁用全部音频能力。 */
+  readonly audio?: BrowserAudioOptions | null;
 }
 
 // ── 环境解析辅助 ──────────────────────────────────────────────────
@@ -1153,6 +1234,679 @@ class BrowserGraphicsPlatform implements GraphicsPlatform {
   }
 }
 
+// ── AudioPlatform（02 §2.2 最小如实实现） ─────────────────────────
+
+/**
+ * 浏览器引擎保守 voice 预算：浏览器没有统一的并发播放上限，因此默认值由引擎
+ * 保守给出（不是平台硬上限），可通过 `audio.maxConcurrentVoices` 覆盖。
+ */
+const DEFAULT_BROWSER_MAX_CONCURRENT_VOICES = 16;
+
+type AudioConstructor = new () => unknown;
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function describeAudioValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function asConstructor(value: unknown): AudioConstructor | null {
+  return typeof value === 'function' ? (value as AudioConstructor) : null;
+}
+
+function hasPrototypeMethod(ctor: AudioConstructor, name: string): boolean {
+  const proto: unknown = (ctor as { prototype?: unknown }).prototype;
+  return isRecord(proto) && typeof proto[name] === 'function';
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  if (!isRecord(value) && typeof value !== 'function') return false;
+  return typeof (value as { then?: unknown }).then === 'function';
+}
+
+function isArrayBufferLike(value: unknown): value is ArrayBuffer {
+  if (typeof ArrayBuffer !== 'undefined' && value instanceof ArrayBuffer) return true;
+  return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+}
+
+function isAudioBufferLike(value: unknown): value is AudioBufferLike {
+  if (!isRecord(value)) return false;
+  const { sampleRate, numberOfChannels, duration, length } = value;
+  return (
+    typeof sampleRate === 'number' &&
+    Number.isFinite(sampleRate) &&
+    sampleRate > 0 &&
+    typeof numberOfChannels === 'number' &&
+    Number.isSafeInteger(numberOfChannels) &&
+    numberOfChannels >= 1 &&
+    typeof duration === 'number' &&
+    Number.isFinite(duration) &&
+    duration >= 0 &&
+    typeof length === 'number' &&
+    Number.isSafeInteger(length) &&
+    length >= 1
+  );
+}
+
+function isAudioBufferSourceLike(value: unknown): value is BrowserAudioBufferSourceLike {
+  return (
+    isRecord(value) &&
+    typeof value.connect === 'function' &&
+    typeof value.start === 'function' &&
+    typeof value.stop === 'function'
+  );
+}
+
+function isGainNodeLike(value: unknown): value is BrowserGainNodeLike {
+  return (
+    isRecord(value) &&
+    isRecord(value.gain) &&
+    typeof value.gain.value === 'number' &&
+    typeof value.connect === 'function'
+  );
+}
+
+function isAudioElementLike(value: unknown): value is BrowserAudioElementLike {
+  return (
+    isRecord(value) &&
+    'src' in value &&
+    typeof value.play === 'function' &&
+    typeof value.pause === 'function'
+  );
+}
+
+function validateVolume(volume: number): void {
+  if (typeof volume !== 'number' || !Number.isFinite(volume) || volume < 0 || volume > 1) {
+    throw new EngineError('INVALID_ARGUMENT', 'audio volume must be a finite number in 0..1', {
+      details: { volume },
+      hint: '传入 0..1 的有限数（不自动 clamp）；静音用 0，最大音量用 1',
+    });
+  }
+}
+
+function validateLoop(loop: boolean): void {
+  if (typeof loop !== 'boolean') {
+    throw new EngineError('INVALID_ARGUMENT', 'audio loop must be a boolean', {
+      details: { loop: describeAudioValue(loop) },
+    });
+  }
+}
+
+function validateSource(src: string): void {
+  if (typeof src !== 'string' || src.trim().length === 0) {
+    throw new EngineError('INVALID_ARGUMENT', 'audio source must be a non-empty string', {
+      details: { src: describeAudioValue(src) },
+      hint: '传入资源 URL 或平台路径；空字符串无法播放',
+    });
+  }
+}
+
+function assertAudioBufferLike(value: unknown): asserts value is AudioBufferLike {
+  if (isAudioBufferLike(value)) return;
+  const record = isRecord(value) ? value : null;
+  throw new EngineError(
+    'INVALID_ARGUMENT',
+    'audio buffer must provide valid sampleRate, numberOfChannels, duration and length',
+    {
+      details: {
+        received: describeAudioValue(value),
+        ...(record === null
+          ? {}
+          : {
+              sampleRate: record.sampleRate,
+              numberOfChannels: record.numberOfChannels,
+              duration: record.duration,
+              length: record.length,
+            }),
+      },
+      hint: '使用 platform.audio.decodeAudioData() 返回的缓冲，或提供字段齐全且为有限数的 AudioBufferLike（length 为采样帧数 >= 1、duration 为秒）',
+    },
+  );
+}
+
+function wrapAudioError(operation: string, err: unknown): EngineError {
+  if (err instanceof EngineError) return err;
+  return new EngineError('INTERNAL', `audio ${operation} failed: ${errorMessage(err)}`, {
+    cause: err,
+    hint: '平台原生音频调用失败；检查音频设备状态、AudioContext 状态与输入数据',
+  });
+}
+
+function readWindowAudioField(win: BrowserWindowLike | null, name: string): unknown {
+  if (win === null) return undefined;
+  return (win as unknown as Record<string, unknown>)[name];
+}
+
+interface ResolvedAudioEnvironment {
+  readonly audioContextCtor: AudioConstructor | null;
+  readonly createAudioElement: (() => BrowserAudioElementLike) | null;
+  readonly maxConcurrentVoicesOption: number | undefined;
+}
+
+function resolveAudioEnvironment(
+  options: BrowserPlatformOptions,
+  win: BrowserWindowLike | null,
+): ResolvedAudioEnvironment {
+  if (options.audio === null) {
+    return { audioContextCtor: null, createAudioElement: null, maxConcurrentVoicesOption: undefined };
+  }
+  const audio = options.audio;
+  const allowGlobal = options.window === undefined;
+
+  let rawContext: unknown;
+  if (audio?.audioContextCtor !== undefined) {
+    rawContext = audio.audioContextCtor;
+  } else if (audio?.webkitAudioContextCtor !== undefined) {
+    rawContext = audio.webkitAudioContextCtor;
+  } else if (win !== null) {
+    rawContext = readWindowAudioField(win, 'AudioContext') ?? readWindowAudioField(win, 'webkitAudioContext');
+  } else if (allowGlobal) {
+    rawContext = readGlobal('AudioContext') ?? readGlobal('webkitAudioContext');
+  }
+  const audioContextCtor = asConstructor(rawContext);
+
+  let createAudioElement: (() => BrowserAudioElementLike) | null = null;
+  if (audio?.createAudioElement !== undefined) {
+    const factory = audio.createAudioElement;
+    createAudioElement = typeof factory === 'function' ? () => factory() : null;
+  } else if (audio?.audioElementCtor !== undefined) {
+    const ctor = asConstructor(audio.audioElementCtor);
+    createAudioElement = ctor === null ? null : () => new ctor() as unknown as BrowserAudioElementLike;
+  } else {
+    let rawElement: unknown;
+    if (win !== null) rawElement = readWindowAudioField(win, 'Audio');
+    else if (allowGlobal) rawElement = readGlobal('Audio');
+    if (typeof rawElement === 'function') {
+      const ctor = rawElement as AudioConstructor;
+      createAudioElement = () => new ctor() as unknown as BrowserAudioElementLike;
+    }
+  }
+
+  return {
+    audioContextCtor,
+    createAudioElement,
+    maxConcurrentVoicesOption: audio?.maxConcurrentVoices,
+  };
+}
+
+function normalizeMaxConcurrentVoices(value: number | undefined, bufferPlayback: boolean): number {
+  if (value !== undefined) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+      throw new EngineError('INVALID_ARGUMENT', 'audio.maxConcurrentVoices must be a positive integer', {
+        details: { maxConcurrentVoices: value },
+        hint: '省略以在缓冲播放可用时使用保守默认值 16；传入 >= 1 的安全整数',
+      });
+    }
+  }
+  if (!bufferPlayback) return 0;
+  return value ?? DEFAULT_BROWSER_MAX_CONCURRENT_VOICES;
+}
+
+interface ComputedAudioCapabilities {
+  readonly capabilities: AudioCapabilities;
+  readonly contextCtor: AudioConstructor | null;
+}
+
+/**
+ * 能力探测不构造 `AudioContext`（避免构造时的副作用 / autoplay 状态），
+ * 只检查构造器及其 prototype 上是否存在对应方法；无音频构造器的 Bun 环境
+ * 全部为 false。
+ */
+function computeAudioCapabilities(
+  env: ResolvedAudioEnvironment,
+): ComputedAudioCapabilities {
+  const ctor = env.audioContextCtor;
+  const webAudio = ctor !== null;
+  const decode = ctor !== null && hasPrototypeMethod(ctor, 'decodeAudioData');
+  const bufferPlayback =
+    ctor !== null &&
+    hasPrototypeMethod(ctor, 'createBufferSource') &&
+    hasPrototypeMethod(ctor, 'createGain');
+  const streamPlayback = env.createAudioElement !== null;
+  const maxConcurrentVoices = normalizeMaxConcurrentVoices(env.maxConcurrentVoicesOption, bufferPlayback);
+  return {
+    contextCtor: ctor,
+    capabilities: Object.freeze({
+      streamPlayback,
+      bufferPlayback,
+      decode,
+      webAudio,
+      maxConcurrentVoices,
+    }),
+  };
+}
+
+class BrowserAudioBufferPlayer implements AudioBufferPlayer {
+  private playbackState: AudioPlaybackState = 'idle';
+  private disposedFlag = false;
+  private volume = 1;
+  private loop = false;
+  private source: BrowserAudioBufferSourceLike | null = null;
+  private gain: BrowserGainNodeLike | null = null;
+
+  constructor(private readonly getContext: () => BrowserAudioContextLike) {}
+
+  get state(): AudioPlaybackState {
+    return this.playbackState;
+  }
+
+  get disposed(): boolean {
+    return this.disposedFlag;
+  }
+
+  play(buffer: AudioBufferLike): void {
+    this.assertNotDisposed();
+    assertAudioBufferLike(buffer);
+    const ctx = this.getContext();
+    const createBufferSource = ctx.createBufferSource;
+    const createGain = ctx.createGain;
+    if (typeof createBufferSource !== 'function' || typeof createGain !== 'function') {
+      throw capabilityUnavailable(
+        'audio.bufferPlayback',
+        'AudioContext does not provide createBufferSource / createGain',
+        '在提供完整 WebAudio 的浏览器环境运行，或注入同时提供 createBufferSource 与 createGain 的 fake AudioContext',
+      );
+    }
+    try {
+      const gain = this.ensureGain(ctx, createGain);
+      this.releaseSource();
+      const source = createBufferSource.call(ctx);
+      if (!isAudioBufferSourceLike(source)) {
+        throw capabilityUnavailable(
+          'audio.bufferPlayback',
+          'AudioContext.createBufferSource() did not return a usable buffer source',
+          '检查宿主 AudioContext 实现，或注入符合结构接口的 fake AudioContext',
+        );
+      }
+      source.buffer = buffer;
+      source.loop = this.loop;
+      source.connect(gain);
+      source.start();
+      this.source = source;
+      this.playbackState = 'playing';
+    } catch (err) {
+      throw wrapAudioError('buffer playback', err);
+    }
+  }
+
+  stop(): void {
+    this.assertNotDisposed();
+    try {
+      this.releaseSource();
+    } catch (err) {
+      throw wrapAudioError('buffer stop', err);
+    }
+    this.playbackState = 'stopped';
+  }
+
+  setVolume(volume: number): void {
+    this.assertNotDisposed();
+    validateVolume(volume);
+    this.volume = volume;
+    if (this.gain !== null) this.gain.gain.value = volume;
+  }
+
+  setLoop(loop: boolean): void {
+    this.assertNotDisposed();
+    validateLoop(loop);
+    this.loop = loop;
+    if (this.source !== null) this.source.loop = loop;
+  }
+
+  dispose(): void {
+    if (this.disposedFlag) return;
+    this.disposedFlag = true;
+    this.playbackState = 'disposed';
+    const source = this.source;
+    this.source = null;
+    const gain = this.gain;
+    this.gain = null;
+    try {
+      source?.stop();
+    } finally {
+      source?.disconnect?.();
+      gain?.disconnect?.();
+    }
+  }
+
+  private ensureGain(
+    ctx: BrowserAudioContextLike,
+    createGain: () => BrowserGainNodeLike,
+  ): BrowserGainNodeLike {
+    if (this.gain !== null) return this.gain;
+    if (ctx.destination === undefined || ctx.destination === null) {
+      throw capabilityUnavailable(
+        'audio.bufferPlayback',
+        'AudioContext has no destination node',
+        '在提供完整 WebAudio 的浏览器环境运行，或注入带 destination 的 fake AudioContext',
+      );
+    }
+    const gain = createGain.call(ctx);
+    if (!isGainNodeLike(gain)) {
+      throw capabilityUnavailable(
+        'audio.bufferPlayback',
+        'AudioContext.createGain() did not return a usable gain node',
+        '检查宿主 AudioContext 实现，或注入符合结构接口的 fake AudioContext',
+      );
+    }
+    gain.connect(ctx.destination);
+    gain.gain.value = this.volume;
+    this.gain = gain;
+    return gain;
+  }
+
+  private releaseSource(): void {
+    const source = this.source;
+    if (source === null) return;
+    this.source = null;
+    try {
+      source.stop();
+    } finally {
+      source.disconnect?.();
+    }
+  }
+
+  private assertNotDisposed(): void {
+    if (this.disposedFlag) {
+      throw new EngineError('INVALID_STATE', 'audio buffer player is disposed', {
+        hint: 'dispose 后播放器不可复用；需要播放新声音时调用 platform.audio.createBufferPlayer()',
+      });
+    }
+  }
+}
+
+class BrowserAudioStreamPlayer implements AudioStreamPlayer {
+  private playbackState: AudioPlaybackState = 'idle';
+  private disposedFlag = false;
+  private volume = 1;
+  private loop = false;
+  private lastErrorValue: EngineError | null = null;
+  private playToken = 0;
+
+  constructor(private readonly element: BrowserAudioElementLike) {}
+
+  get state(): AudioPlaybackState {
+    return this.playbackState;
+  }
+
+  get disposed(): boolean {
+    return this.disposedFlag;
+  }
+
+  get lastError(): EngineError | null {
+    return this.lastErrorValue;
+  }
+
+  play(src: string): void {
+    this.assertNotDisposed();
+    validateSource(src);
+    const token = this.playToken + 1;
+    this.playToken = token;
+    this.lastErrorValue = null;
+    try {
+      const element = this.element;
+      element.src = src;
+      if (typeof element.currentTime === 'number') element.currentTime = 0;
+      element.volume = this.volume;
+      element.loop = this.loop;
+      const result = element.play();
+      this.playbackState = 'playing';
+      if (isPromiseLike(result)) {
+        // `play()` 的异步拒绝（如 autoplay 策略）无法同步返回：记录到 lastError，
+        // 并把未真正开始的播放状态回退；避免未处理的 Promise rejection。
+        void Promise.resolve(result).catch((err: unknown) => {
+          if (this.disposedFlag || this.playToken !== token) return;
+          this.lastErrorValue = new EngineError('INTERNAL', `audio stream playback failed: ${errorMessage(err)}`, {
+            cause: err,
+            details: { src },
+            hint: '浏览器自动播放策略可能要求用户手势；在用户交互后重试 play(src)',
+          });
+          if (this.playbackState === 'playing') this.playbackState = 'idle';
+        });
+      }
+    } catch (err) {
+      throw wrapAudioError('stream playback', err);
+    }
+  }
+
+  pause(): void {
+    this.assertNotDisposed();
+    try {
+      this.element.pause();
+    } catch (err) {
+      throw wrapAudioError('pause', err);
+    }
+    if (this.playbackState === 'playing') this.playbackState = 'paused';
+  }
+
+  stop(): void {
+    this.assertNotDisposed();
+    try {
+      this.element.pause();
+      if (typeof this.element.currentTime === 'number') this.element.currentTime = 0;
+    } catch (err) {
+      throw wrapAudioError('stop', err);
+    }
+    this.playbackState = 'stopped';
+  }
+
+  setVolume(volume: number): void {
+    this.assertNotDisposed();
+    validateVolume(volume);
+    this.volume = volume;
+    try {
+      this.element.volume = volume;
+    } catch (err) {
+      throw wrapAudioError('setVolume', err);
+    }
+  }
+
+  setLoop(loop: boolean): void {
+    this.assertNotDisposed();
+    validateLoop(loop);
+    this.loop = loop;
+    try {
+      this.element.loop = loop;
+    } catch (err) {
+      throw wrapAudioError('setLoop', err);
+    }
+  }
+
+  dispose(): void {
+    if (this.disposedFlag) return;
+    this.disposedFlag = true;
+    this.playbackState = 'disposed';
+    this.playToken += 1;
+    try {
+      this.element.pause();
+    } finally {
+      this.element.src = '';
+      this.element.removeAttribute?.('src');
+    }
+  }
+
+  private assertNotDisposed(): void {
+    if (this.disposedFlag) {
+      throw new EngineError('INVALID_STATE', 'audio stream player is disposed', {
+        hint: 'dispose 后播放器不可复用；需要播放新音频时调用 platform.audio.createStreamPlayer()',
+      });
+    }
+  }
+}
+
+/**
+ * 浏览器音频平台最小实现（WebAudio 缓冲 + HTMLAudioElement 流式）。
+ *
+ * - 能力在构造时确定性探测（不实例化 `AudioContext`，无副作用）；无音频构造器
+ *   的环境（Bun / 无 DOM 测试）全部为 false、`maxConcurrentVoices: 0`。
+ * - 共享 `AudioContext` 在首次 decode / 首次缓冲播放时懒创建并复用；本切片不
+ *   提供 `AudioContext.close()` 生命周期（由后续 Runtime / 平台生命周期切片管理），
+ *   播放器 `dispose()` 只释放各自的 source / gain。
+ * - 浏览器 autoplay 策略：`resume()` 与用户手势后的恢复由上层 / 后续切片处理；
+ *   流式播放器的异步 `play()` 拒绝通过 `lastError` 暴露。
+ */
+class BrowserAudioPlatform implements AudioPlatform {
+  readonly capabilities: AudioCapabilities;
+  readonly maxConcurrentVoices: number;
+  private readonly audioContextCtor: AudioConstructor | null;
+  private readonly createAudioElement: (() => BrowserAudioElementLike) | null;
+  private readonly state: { context: BrowserAudioContextLike | null } = { context: null };
+
+  constructor(options: BrowserPlatformOptions, win: BrowserWindowLike | null) {
+    const env = resolveAudioEnvironment(options, win);
+    const computed = computeAudioCapabilities(env);
+    this.capabilities = computed.capabilities;
+    this.maxConcurrentVoices = computed.capabilities.maxConcurrentVoices;
+    this.audioContextCtor = computed.contextCtor;
+    this.createAudioElement = env.createAudioElement;
+    Object.freeze(this);
+  }
+
+  createStreamPlayer(): AudioStreamPlayer {
+    const factory = this.createAudioElement;
+    if (!this.capabilities.streamPlayback || factory === null) {
+      throw capabilityUnavailable(
+        'audio.streamPlayback',
+        'browser environment does not provide HTML audio element playback',
+        '在提供 Audio 构造器 / createAudioElement 的浏览器环境运行，或注入 fake Audio 构造器 / createAudioElement',
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = factory();
+    } catch (err) {
+      throw new EngineError('INTERNAL', `failed to create audio element: ${errorMessage(err)}`, {
+        cause: err,
+        hint: 'Audio 构造器在当前环境抛错；检查宿主音频实现，或注入 createAudioElement',
+      });
+    }
+    if (!isAudioElementLike(raw)) {
+      throw capabilityUnavailable(
+        'audio.streamPlayback',
+        'audio element does not provide play / pause / src',
+        '注入返回可播放元素的 createAudioElement，或使用真实浏览器 Audio',
+      );
+    }
+    return new BrowserAudioStreamPlayer(raw);
+  }
+
+  createBufferPlayer(): AudioBufferPlayer {
+    if (!this.capabilities.bufferPlayback) {
+      throw capabilityUnavailable(
+        'audio.bufferPlayback',
+        'browser environment does not provide WebAudio buffer playback',
+        '在提供 AudioContext.createBufferSource / createGain 的浏览器运行，或注入 fake AudioContext',
+      );
+    }
+    return new BrowserAudioBufferPlayer(() => this.requireAudioContext());
+  }
+
+  async decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike> {
+    if (!this.capabilities.decode) {
+      throw capabilityUnavailable(
+        'audio.decode',
+        'browser environment does not provide AudioContext.decodeAudioData',
+        '在提供 AudioContext.decodeAudioData 的浏览器运行，或注入 fake AudioContext',
+      );
+    }
+    if (!isArrayBufferLike(data)) {
+      throw new EngineError('INVALID_ARGUMENT', 'audio data must be an ArrayBuffer', {
+        details: { received: describeAudioValue(data) },
+        hint: '传入通过 fetch / fs 读取的完整 ArrayBuffer',
+      });
+    }
+    if (data.byteLength === 0) {
+      throw new EngineError('INVALID_ARGUMENT', 'audio data must not be an empty ArrayBuffer', {
+        details: { byteLength: 0 },
+        hint: '读取音频文件完整内容后再解码',
+      });
+    }
+    const ctx = this.requireAudioContext();
+    const decoder = ctx.decodeAudioData;
+    if (typeof decoder !== 'function') {
+      throw capabilityUnavailable(
+        'audio.decode',
+        'AudioContext does not provide decodeAudioData',
+        '在提供完整 WebAudio 的浏览器环境运行，或注入带 decodeAudioData 的 fake AudioContext',
+      );
+    }
+    let buffer: unknown;
+    try {
+      buffer = await new Promise<unknown>((resolve, reject) => {
+        let settled = false;
+        const onSuccess = (value: unknown): void => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        const onError = (error: unknown): void => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+        let returned: unknown;
+        try {
+          returned = decoder.call(ctx, data, onSuccess, onError);
+        } catch (err) {
+          onError(err);
+          return;
+        }
+        if (isPromiseLike(returned)) {
+          Promise.resolve(returned).then(onSuccess, onError);
+        } else if (returned !== undefined && returned !== null) {
+          onSuccess(returned);
+        }
+      });
+    } catch (err) {
+      if (err instanceof EngineError) throw err;
+      throw new EngineError('INTERNAL', `audio decode failed: ${errorMessage(err)}`, {
+        cause: err,
+        details: { byteLength: data.byteLength },
+        hint: '检查音频格式是否受当前平台支持，或数据是否完整；core 暂无音频解码专用错误码，映射为 INTERNAL',
+      });
+    }
+    if (!isAudioBufferLike(buffer)) {
+      throw new EngineError('INTERNAL', 'decodeAudioData returned an invalid audio buffer', {
+        details: { result: describeAudioValue(buffer) },
+        hint: 'decodeAudioData 必须返回带 sampleRate / numberOfChannels / duration / length 的 AudioBuffer',
+      });
+    }
+    return buffer;
+  }
+
+  private requireAudioContext(): BrowserAudioContextLike {
+    const existing = this.state.context;
+    if (existing !== null) return existing;
+    const ctor = this.audioContextCtor;
+    if (ctor === null) {
+      throw capabilityUnavailable(
+        'audio.webAudio',
+        'browser environment does not provide AudioContext',
+        '在支持 WebAudio 的浏览器环境运行，或注入 fake AudioContext 构造器',
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = new ctor();
+    } catch (err) {
+      throw new EngineError('INTERNAL', `failed to create AudioContext: ${errorMessage(err)}`, {
+        cause: err,
+        hint: '浏览器可能限制了 AudioContext 数量或当前环境不支持音频输出；在用户手势后初始化或复用平台实例',
+      });
+    }
+    if (!isRecord(raw)) {
+      throw new EngineError('INTERNAL', 'AudioContext constructor did not return an object');
+    }
+    const ctx = raw as unknown as BrowserAudioContextLike;
+    this.state.context = ctx;
+    return ctx;
+  }
+}
+
 // ── BrowserPlatform ───────────────────────────────────────────────
 
 export class BrowserPlatform implements Platform {
@@ -1168,6 +1922,7 @@ export class BrowserPlatform implements Platform {
   readonly storage: StoragePlatform;
   readonly fs: FilePlatform;
   readonly net: NetworkPlatform;
+  readonly audio: AudioPlatform;
   readonly input: InputPlatform;
 
   private readonly win: BrowserWindowLike | null;
@@ -1223,6 +1978,7 @@ export class BrowserPlatform implements Platform {
     this.storage = new BrowserStoragePlatform(storage);
     this.fs = new BrowserFilePlatform();
     this.net = new BrowserNetworkPlatform(fetchImpl);
+    this.audio = new BrowserAudioPlatform(options, win);
 
     const getScreenInfo = (): ScreenInfo => this.readScreenInfo();
     const graphics = new BrowserGraphicsPlatform({

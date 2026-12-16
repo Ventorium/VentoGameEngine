@@ -9,8 +9,9 @@
  * - 不引用 DOM lib 的 WebGPU 全局类型，不访问任何平台全局对象；
  * - 句柄是本地 opaque 类型（按 `WebGPUObjectKind` 在编译期区分），调用方不得解构或
  *   假定其运行时结构；平台对象由适配器包装/转型为这里的句柄；
- * - 描述符参数在 G4a 先使用 `unknown`（探测不需要真正创建资源），G4b 接入资源 /
- *   管线 / 命令编码时再替换为最小自有结构类型；
+ * - 描述符参数使用自有最小结构类型（G4b-1 起），字段名与语义与 WebGPU 规范保持一致；
+ *   数值位标志见 `./constants`（`WebGPUBufferUsage` / `WebGPUTextureUsage` /
+ *   `WebGPUShaderStage`）；
  * - 不按后端名写分支；不在边界内做全局错误轮询；所有失败由调用方显式抛出/返回错误。
  *
  * 证据等级：fake 设备单测只能证明探测映射、求交与错误处理（等级 1）；真实设备接受度、
@@ -21,6 +22,7 @@
 export type WebGPUObjectKind =
   | 'buffer'
   | 'texture'
+  | 'texture-view'
   | 'sampler'
   | 'shader-module'
   | 'bind-group-layout'
@@ -43,8 +45,25 @@ export interface WebGPUHandle<Kind extends WebGPUObjectKind> {
   readonly __webgpuObjectKind: Kind;
 }
 
-export type WebGPUBuffer = WebGPUHandle<'buffer'>;
-export type WebGPUTexture = WebGPUHandle<'texture'>;
+/**
+ * Buffer 句柄。真实 WebGPU 对象提供 `destroy()`；适配器可选择保留/桥接该方法。
+ * 资源层 `destroy(handle)` 会调用它（若存在）以显式释放底层显存（AGENTS 红线 5）。
+ */
+export type WebGPUBuffer = WebGPUHandle<'buffer'> & {
+  destroy?(): void;
+};
+
+/** Texture 视图句柄（`GPUTextureView` 对应）。 */
+export type WebGPUTextureView = WebGPUHandle<'texture-view'>;
+
+/**
+ * Texture 句柄。真实 WebGPU 对象提供 `createView()` 与 `destroy()`；资源层按需调用
+ * `createView()` 生成默认视图并缓存，`destroy(handle)` 调用 `destroy()`（若存在）。
+ */
+export type WebGPUTexture = WebGPUHandle<'texture'> & {
+  createView?(descriptor?: WebGPUTextureViewDescriptor): WebGPUTextureView;
+  destroy?(): void;
+};
 export type WebGPUSampler = WebGPUHandle<'sampler'>;
 export type WebGPUShaderModule = WebGPUHandle<'shader-module'>;
 export type WebGPUBindGroupLayout = WebGPUHandle<'bind-group-layout'>;
@@ -95,6 +114,8 @@ export interface WebGPULimitsLike {
   readonly minUniformBufferOffsetAlignment?: number;
   readonly maxStorageBuffersPerShaderStage?: number;
   readonly maxStorageTexturesPerShaderStage?: number;
+  readonly maxStorageBufferBindingSize?: number;
+  readonly minStorageBufferOffsetAlignment?: number;
   readonly maxComputeWorkgroupsPerDimension?: number;
   readonly maxBufferSize?: number;
 }
@@ -125,6 +146,304 @@ export interface WebGPUExtent3DDict {
 }
 
 export type WebGPUExtent3D = WebGPUExtent3DDict | readonly [number, number] | readonly [number, number, number];
+
+// ── 资源描述符（WebGPU 同名结构的最小 DOM-free 子集） ──────────────────────
+
+/** `createBuffer` 描述符（`GPUBufferDescriptor` 子集）。 */
+export interface WebGPUBufferDescriptor {
+  readonly label?: string;
+  /** 字节数；正安全整数。`mappedAtCreation: true` 时 WebGPU 要求为 4 的倍数。 */
+  readonly size: number;
+  /** `WebGPUBufferUsage` 位标志（不能为 0）。 */
+  readonly usage: number;
+  readonly mappedAtCreation?: boolean;
+}
+
+/** `createTexture` 描述符（`GPUTextureDescriptor` 子集）。 */
+export interface WebGPUTextureDescriptor {
+  readonly label?: string;
+  readonly size: WebGPUExtent3D;
+  readonly format: string;
+  /** `WebGPUTextureUsage` 位标志（不能为 0）。 */
+  readonly usage: number;
+  readonly mipLevelCount?: number;
+  /** 规范合法值只有 1 与 4。 */
+  readonly sampleCount?: number;
+  readonly dimension?: '1d' | '2d' | '3d';
+  readonly viewFormats?: readonly string[];
+}
+
+/** `texture.createView()` 描述符（`GPUTextureViewDescriptor` 最小子集）。 */
+export interface WebGPUTextureViewDescriptor {
+  readonly label?: string;
+  readonly format?: string;
+  readonly dimension?: '1d' | '2d' | '2d-array' | 'cube' | 'cube-array' | '3d';
+  readonly aspect?: 'all' | 'stencil-only' | 'depth-only';
+  readonly baseMipLevel?: number;
+  readonly mipLevelCount?: number;
+  readonly baseArrayLayer?: number;
+  readonly arrayLayerCount?: number;
+}
+
+/** WebGPU 采样器过滤模式（`GPUFilterMode`）。 */
+export type WebGPUFilterMode = 'nearest' | 'linear';
+/** WebGPU 采样器寻址模式（`GPUAddressMode`）。 */
+export type WebGPUAddressMode = 'clamp-to-edge' | 'repeat' | 'mirror-repeat';
+/** WebGPU 比较函数（`GPUCompareFunction`）。 */
+export type WebGPUCompareFunction =
+  | 'never'
+  | 'less'
+  | 'equal'
+  | 'less-equal'
+  | 'greater'
+  | 'not-equal'
+  | 'greater-equal'
+  | 'always';
+
+/** `createSampler` 描述符（`GPUSamplerDescriptor` 子集）。 */
+export interface WebGPUSamplerDescriptor {
+  readonly label?: string;
+  readonly addressModeU?: WebGPUAddressMode;
+  readonly addressModeV?: WebGPUAddressMode;
+  readonly addressModeW?: WebGPUAddressMode;
+  readonly magFilter?: WebGPUFilterMode;
+  readonly minFilter?: WebGPUFilterMode;
+  readonly mipmapFilter?: WebGPUFilterMode;
+  readonly lodMinClamp?: number;
+  readonly lodMaxClamp?: number;
+  readonly compare?: WebGPUCompareFunction;
+  readonly maxAnisotropy?: number;
+}
+
+/** `createShaderModule` 描述符（`GPUShaderModuleDescriptor` 子集）。 */
+export interface WebGPUShaderModuleDescriptor {
+  readonly label?: string;
+  readonly code: string;
+}
+
+// ── BindGroupLayout / PipelineLayout / BindGroup 描述符 ───────────────────
+
+/** `GPUBufferBindingType`。 */
+export type WebGPUBufferBindingType = 'uniform' | 'storage' | 'read-only-storage';
+/** `GPUBufferBindingLayout`。 */
+export interface WebGPUBufferBindingLayout {
+  readonly type?: WebGPUBufferBindingType;
+  readonly hasDynamicOffset?: boolean;
+  readonly minBindingSize?: number;
+}
+
+/** `GPUSamplerBindingType`。 */
+export type WebGPUSamplerBindingType = 'filtering' | 'non-filtering' | 'comparison';
+/** `GPUSamplerBindingLayout`。 */
+export interface WebGPUSamplerBindingLayout {
+  readonly type?: WebGPUSamplerBindingType;
+}
+
+/** `GPUTextureSampleType`。 */
+export type WebGPUTextureSampleType = 'float' | 'unfilterable-float' | 'depth' | 'sint' | 'uint';
+/** `GPUTextureViewDimension`。 */
+export type WebGPUTextureViewDimension =
+  | '1d'
+  | '2d'
+  | '2d-array'
+  | 'cube'
+  | 'cube-array'
+  | '3d';
+/** `GPUTextureBindingLayout`。 */
+export interface WebGPUTextureBindingLayout {
+  readonly sampleType?: WebGPUTextureSampleType;
+  readonly viewDimension?: WebGPUTextureViewDimension;
+  readonly multisampled?: boolean;
+}
+
+/** `GPUStorageTextureAccess`。 */
+export type WebGPUStorageTextureAccess = 'write-only' | 'read-only' | 'read-write';
+/** `GPUStorageTextureBindingLayout`。 */
+export interface WebGPUStorageTextureBindingLayout {
+  readonly access?: WebGPUStorageTextureAccess;
+  readonly format: string;
+  readonly viewDimension?: WebGPUTextureViewDimension;
+}
+
+/**
+ * `GPUBindGroupLayoutDescriptor.entries` 的元素。
+ *
+ * `visibility` 是 `WebGPUShaderStage` 位标志数值（与真实 `GPUShaderStage` 数值兼容）；
+ * 每条 entry 只设置 `buffer` / `sampler` / `texture` / `storageTexture` 之一。
+ */
+export interface WebGPUBindGroupLayoutEntry {
+  readonly binding: number;
+  readonly visibility: number;
+  readonly buffer?: WebGPUBufferBindingLayout;
+  readonly sampler?: WebGPUSamplerBindingLayout;
+  readonly texture?: WebGPUTextureBindingLayout;
+  readonly storageTexture?: WebGPUStorageTextureBindingLayout;
+}
+
+/** `createBindGroupLayout` 描述符（`GPUBindGroupLayoutDescriptor` 子集）。 */
+export interface WebGPUBindGroupLayoutDescriptor {
+  readonly label?: string;
+  readonly entries: readonly WebGPUBindGroupLayoutEntry[];
+}
+
+/** `createPipelineLayout` 描述符（`GPUPipelineLayoutDescriptor` 子集）。 */
+export interface WebGPUPipelineLayoutDescriptor {
+  readonly label?: string;
+  readonly bindGroupLayouts: readonly WebGPUBindGroupLayout[];
+}
+
+/** `GPUBufferBinding`（BindGroup 中 buffer 资源的 offset / size 范围）。 */
+export interface WebGPUBufferBinding {
+  readonly buffer: WebGPUBuffer;
+  readonly offset?: number;
+  readonly size?: number;
+}
+
+/**
+ * BindGroup entry 的资源（`GPUBindingResource` 的结构判别联合子集）。
+ *
+ * buffer 分支对应 WebGPU 的 `GPUBufferBinding`；`sampler` / `textureView` 分支以显式字段
+ * 承载资源，便于 DOM-free 边界上的类型判别。
+ */
+export type WebGPUBindingResource =
+  | WebGPUBufferBinding
+  | { readonly sampler: WebGPUSampler }
+  | { readonly textureView: WebGPUTextureView };
+
+/** `GPUBindGroupEntry`。 */
+export interface WebGPUBindGroupEntry {
+  readonly binding: number;
+  readonly resource: WebGPUBindingResource;
+}
+
+/** `createBindGroup` 描述符（`GPUBindGroupDescriptor` 子集）。 */
+export interface WebGPUBindGroupDescriptor {
+  readonly label?: string;
+  readonly layout: WebGPUBindGroupLayout;
+  readonly entries: readonly WebGPUBindGroupEntry[];
+}
+
+// ── RenderPipeline 描述符 ────────────────────────────────────────────────
+
+/** `GPUPrimitiveTopology`（引擎 L0 使用的子集）。 */
+export type WebGPUPrimitiveTopology =
+  | 'point-list'
+  | 'line-list'
+  | 'line-strip'
+  | 'triangle-list'
+  | 'triangle-strip';
+/** `GPUFrontFace`。 */
+export type WebGPUFrontFace = 'ccw' | 'cw';
+/** `GPUCullMode`。 */
+export type WebGPUCullMode = 'none' | 'front' | 'back';
+/** `GPUBlendOperation`。 */
+export type WebGPUBlendOperation = 'add' | 'subtract' | 'reverse-subtract' | 'min' | 'max';
+/** `GPUBlendFactor`。 */
+export type WebGPUBlendFactor =
+  | 'zero'
+  | 'one'
+  | 'src'
+  | 'one-minus-src'
+  | 'src-alpha'
+  | 'one-minus-src-alpha'
+  | 'dst'
+  | 'one-minus-dst'
+  | 'dst-alpha'
+  | 'one-minus-dst-alpha'
+  | 'src-alpha-saturated'
+  | 'constant'
+  | 'one-minus-constant'
+  | 'src1'
+  | 'one-minus-src1'
+  | 'src1-alpha'
+  | 'one-minus-src1-alpha';
+
+/** `GPUBlendComponent`。 */
+export interface WebGPUBlendComponent {
+  readonly operation?: WebGPUBlendOperation;
+  readonly srcFactor?: WebGPUBlendFactor;
+  readonly dstFactor?: WebGPUBlendFactor;
+}
+
+/** `GPUBlendState`；`color` 与 `alpha` 都必需。 */
+export interface WebGPUBlendState {
+  readonly color: WebGPUBlendComponent;
+  readonly alpha: WebGPUBlendComponent;
+}
+
+/** `GPUColorTargetState`。 */
+export interface WebGPUColorTargetState {
+  readonly format: string;
+  readonly blend?: WebGPUBlendState;
+  readonly writeMask?: number;
+}
+
+/** `GPUPrimitiveState`。 */
+export interface WebGPUPrimitiveState {
+  readonly topology?: WebGPUPrimitiveTopology;
+  readonly stripIndexFormat?: WebGPUIndexFormat;
+  readonly frontFace?: WebGPUFrontFace;
+  readonly cullMode?: WebGPUCullMode;
+  readonly unclippedDepth?: boolean;
+}
+
+/** `GPUDepthStencilState`。 */
+export interface WebGPUDepthStencilState {
+  readonly format: string;
+  readonly depthWriteEnabled?: boolean;
+  readonly depthCompare?: WebGPUCompareFunction;
+  readonly depthBias?: number;
+  readonly depthBiasSlopeScale?: number;
+  readonly depthBiasClamp?: number;
+}
+
+/** `GPUMultisampleState`。 */
+export interface WebGPUMultisampleState {
+  readonly count?: number;
+  readonly mask?: number;
+  readonly alphaToCoverageEnabled?: boolean;
+}
+
+/** `GPUVertexAttribute`。 */
+export interface WebGPUVertexAttribute {
+  readonly format: string;
+  readonly offset: number;
+  readonly shaderLocation: number;
+}
+
+/** `GPUVertexBufferLayout`（WebGPU 以数组下标作为 slot，没有显式 slot 字段）。 */
+export interface WebGPUVertexBufferLayout {
+  readonly arrayStride: number;
+  readonly stepMode?: 'vertex' | 'instance';
+  readonly attributes: readonly WebGPUVertexAttribute[];
+}
+
+/** `GPUProgrammableStage`（管线阶段使用的着色器模块与入口点）。 */
+export interface WebGPUProgrammableStage {
+  readonly module: WebGPUShaderModule;
+  readonly entryPoint?: string;
+}
+
+/** `GPUVertexState`；`buffers` 允许 `null` 占位（WebGPU 规范 `sequence<GPUVertexBufferLayout?>`）。 */
+export interface WebGPUVertexState extends WebGPUProgrammableStage {
+  readonly buffers?: readonly (WebGPUVertexBufferLayout | null)[];
+}
+
+/** `GPUFragmentState`。 */
+export interface WebGPUFragmentState extends WebGPUProgrammableStage {
+  readonly targets: readonly (WebGPUColorTargetState | null)[];
+}
+
+/** `GPURenderPipelineDescriptor`。 */
+export interface WebGPURenderPipelineDescriptor {
+  readonly label?: string;
+  readonly layout: WebGPUPipelineLayout | 'auto';
+  readonly vertex: WebGPUVertexState;
+  readonly primitive?: WebGPUPrimitiveState;
+  readonly depthStencil?: WebGPUDepthStencilState;
+  readonly multisample?: WebGPUMultisampleState;
+  readonly fragment?: WebGPUFragmentState;
+}
 
 /** 队列边界（WebGPU `queue` 的最小结构兼容子集）。 */
 export interface WebGPUQueueLike {
@@ -211,30 +530,33 @@ export type WebGPUComputePassEncoder = WebGPUHandle<'compute-pass-encoder'> & We
  * WebGPU 设备边界（真实 WebGPU 设备对象的 DOM-free 结构兼容子集）。
  *
  * 覆盖能力探测所需成员（`features` / `limits` / 可选错误作用域与异步管线编译方法）
- * 以及 G4b 所需的资源、管线、BindGroup 与命令编码创建入口。方法名与参数语义与
- * WebGPU 保持一致；描述符参数暂为 `unknown`，G4b 再以最小自有结构类型收紧。
+ * 以及资源、管线、BindGroup 与命令编码创建入口。方法名与参数语义与 WebGPU 保持一致；
+ * 描述符使用最小自有结构类型（字段名/语义与真实 WebGPU 同名结构兼容）。
  *
  * 真实设备在运行时满足这些方法签名即可；适配器负责把返回的平台对象转型为这里的
- * opaque 句柄。平台不支持的可选方法（例如 popErrorScope / 异步管线编译）应由适配器
- * 直接省略，而不是暴露一个恒为 null 的假实现——能力探测按方法是否存在如实报告。
+ * opaque 句柄（`GPUTexture.createView()` / `destroy()` 等对象方法保留在句柄类型上）。
+ * 平台不支持的可选方法（例如 popErrorScope / 异步管线编译）应由适配器直接省略，
+ * 而不是暴露一个恒为 null 的假实现——能力探测按方法是否存在如实报告。
  */
 export interface WebGPUDeviceLike {
   readonly features: WebGPUSupportedFeaturesLike;
   readonly limits: WebGPULimitsLike;
   readonly queue: WebGPUQueueLike;
 
-  createBuffer(descriptor: unknown): WebGPUBuffer;
-  createTexture(descriptor: unknown): WebGPUTexture;
-  createSampler(descriptor: unknown): WebGPUSampler;
-  createShaderModule(descriptor: unknown): WebGPUShaderModule;
-  createBindGroupLayout(descriptor: unknown): WebGPUBindGroupLayout;
-  createBindGroup(descriptor: unknown): WebGPUBindGroup;
-  createRenderPipeline(descriptor: unknown): WebGPURenderPipeline;
+  createBuffer(descriptor: WebGPUBufferDescriptor): WebGPUBuffer;
+  createTexture(descriptor: WebGPUTextureDescriptor): WebGPUTexture;
+  createSampler(descriptor: WebGPUSamplerDescriptor): WebGPUSampler;
+  createShaderModule(descriptor: WebGPUShaderModuleDescriptor): WebGPUShaderModule;
+  createBindGroupLayout(descriptor: WebGPUBindGroupLayoutDescriptor): WebGPUBindGroupLayout;
+  createPipelineLayout(descriptor: WebGPUPipelineLayoutDescriptor): WebGPUPipelineLayout;
+  createBindGroup(descriptor: WebGPUBindGroupDescriptor): WebGPUBindGroup;
+  createRenderPipeline(descriptor: WebGPURenderPipelineDescriptor): WebGPURenderPipeline;
   createCommandEncoder(descriptor?: unknown): WebGPUCommandEncoder;
 
-  createPipelineLayout?(descriptor: unknown): WebGPUPipelineLayout;
   createComputePipeline?(descriptor: unknown): WebGPUComputePipeline;
-  createRenderPipelineAsync?(descriptor: unknown): Promise<WebGPURenderPipeline>;
+  createRenderPipelineAsync?(
+    descriptor: WebGPURenderPipelineDescriptor,
+  ): Promise<WebGPURenderPipeline>;
   createComputePipelineAsync?(descriptor: unknown): Promise<WebGPUComputePipeline>;
 
   /**
@@ -243,6 +565,9 @@ export interface WebGPUDeviceLike {
    */
   pushErrorScope?(filter: string): Promise<void> | void;
   popErrorScope?(): Promise<unknown>;
+
+  /** 设备级销毁（可选；真实设备提供）。资源销毁走各句柄的 `destroy()`。 */
+  destroy?(): void;
 }
 
 /**

@@ -1,11 +1,19 @@
 /**
- * WebGPU 边界层（G4a，ADR-0024）：DOM-free 结构化设备边界、Capability / Limits 探测、
- * L0 已实现 profile 与求交。
+ * WebGPU 边界层（G4a + G4b-1，ADR-0024）：DOM-free 结构化设备边界、数值常量、
+ * 格式 / 枚举映射、Capability / Limits 探测与求交，以及资源 / 着色器 / 管线 /
+ * BindGroup 层（`WebGPUResources`）。
  *
- * WebGPU `GraphicsDevice` 后端、资源 / 管线 / 命令编码与真实浏览器 / 真机验证属 G4b+。
+ * WebGPU `GraphicsDevice` 后端（帧状态机、RenderPassEncoder / draw、RenderTarget /
+ * 屏幕目标、readPixels / 截图、mipmap 生成）与真实浏览器 / 真机验证属 G4b-2+。
  */
 
 export * from './context';
+export * from './constants';
+export * from './formats';
+export {
+  WebGPUResources,
+} from './resources';
+export type { WebGPUResourcesOptions } from './resources';
 export {
   probeWebGPUPlatformCapabilities,
   probeWebGPUPlatformLimits,

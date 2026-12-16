@@ -1,8 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.19.0 ｜ 更新日期：2026-12-16
+> 文档版本：0.20.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（G2d/G3 最小切片、Sprite / Sprite Batch、正交 Camera、基础输入、微信小游戏 bundler spike、WebGPU 边界与能力探测（G4a）、PC Web 2D Demo 真实浏览器 27/27 通过已完成；下一步 WebGPU 完整后端（G4b）/ 双后端 golden image / 手机 H5 真机验证）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测（G4a）与资源/管线层（G4b-1）、音频平台接口、golden image 纯模块、PC Web Demo 真实浏览器 27/27 已完成；下一步 WebGPU 完整设备（G4b-2 帧/draw/readPixels）/ 双后端 golden image / 手机 H5 真机验证）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 

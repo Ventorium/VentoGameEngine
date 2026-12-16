@@ -1,0 +1,1354 @@
+/**
+ * WebGPU 资源 / 着色器 / 管线 / BindGroup 层（G4b-1，ADR-0024）。
+ *
+ * 职责：消费 DOM-free `WebGPUDeviceLike`，实现与 `NullGraphicsDevice` /
+ * `WebGL2GraphicsDevice` 同一套资源层验证与调用映射：
+ * - Buffer / Texture / Sampler / Shader / RenderPipeline / BindGroupLayout / BindGroup
+ *   的创建、校验、底层 WebGPU 调用与显式 destroy；
+ * - `writeBuffer` / `writeTexture` 的 host 上传映射；
+ * - 资源句柄由 `allocateResourceHandle()` 分配，进程内唯一、不复用；外部 / 已销毁 /
+ *   未知句柄统一 `NOT_FOUND`，句柄类型不匹配 `INVALID_ARGUMENT`；
+ * - 共享校验来自 `api/validation.ts`（与 Null / WebGL2 单份实现），不在本层重复规则。
+ *
+ * 本切片只覆盖资源层：**不实现** `GraphicsDevice` 帧状态机 / RenderPassEncoder /
+ * draw / RenderTarget / 屏幕目标 / readPixels（属 G4b-2）。异常处理约定：
+ * - 引擎参数 / 能力 / 句柄错误抛 `EngineError`（`INVALID_ARGUMENT` /
+ *   `CAPABILITY_UNAVAILABLE` / `NOT_FOUND`）；
+ * - 设备 / 适配器抛出的非 `EngineError`（例如真实 WebGPU 的 `GPUValidationError` /
+ *   `DOMException`）统一包装为 `EngineError('INTERNAL', ..., { cause })`；已是
+ *   `EngineError` 的原样透传；设备创建方法返回 `null` / `undefined` 视为 `INTERNAL`。
+ *
+ * WebGPU 对齐与契约假设（核验日期 2026-12-16；详见报告与源码注释）：
+ * - 引擎 `writeBuffer` / `writeTexture` 契约不要求 usage 含 `copy-dst`（07 §13）；
+ *   WebGPU 队列上传要求原生对象带 `COPY_DST`，因此本层为创建的每个 Buffer / Texture
+ *   自动附加 `COPY_DST` 位（不做静默截断或额外块拷贝）；
+ * - WebGPU `createBuffer` 的普通 `size` 不要求 4 的倍数（仅 `mappedAtCreation: true`
+ *   时要求）；本层按引擎 `desc.size` 原样分配，不向上取整；
+ * - WebGPU `queue.writeBuffer` 要求 `bufferOffset` 与写入字节数为 4 的倍数；引擎允许
+ *   任意字节，本层在调用前显式以 `INVALID_ARGUMENT` 拒绝不满足 4 字节对齐的请求
+ *   （不静默裁剪 / 补齐）；
+ * - WebGPU `queue.writeTexture` 没有 `bytesPerRow` 或 `offset` 的 256 字节对齐要求
+ *   （规范明确注明与 `copyBufferToTexture` 不同）；本层直接映射共享
+ *   `resolveTextureWriteLayout` 的结果；
+ * - `mipmaps: true` 会创建完整的 `mipLevelCount`，但自动生成 mip 链需要命令编码 /
+ *   渲染通道，本切片**不生成** mip 数据（待 G4b-2 实现，不声称已支持）；
+ * - 深度状态：WebGL2 在 `depthTest: false` 时不进行深度测试且不写深度（无论
+ *   `depthMask` 为何），因此 WebGPU 映射为 `depthCompare: 'always'` 且
+ *   `depthWriteEnabled: depthTest && depthWrite`，保证跨后端行为一致（ADR-0019 §3）；
+ * - 混合：`alpha` / `additive` 的 WebGPU factors 与 ADR-0019 / WebGL2 的
+ *   `blendFuncSeparate` 完全对应；`none` 省略 `blend`；
+ * - BindGroupLayout 默认映射（引擎 layout 描述符尚未携带这些细分字段，属 G4b-1 明示限制）：
+ *   `uniform-buffer` → `{ buffer: { type: 'uniform' } }`；`storage-buffer` →
+ *   `{ buffer: { type: 'storage' } }`（只读 storage 无引擎表达，默认读写）；
+ *   `sampler` → `{ sampler: { type: 'filtering' } }`（引擎未区分 filtering / non-filtering /
+ *   comparison；若绑定 nearest 采样器，真实 WebGPU 可能因 filtering layout 要求可过滤采样器
+ *   而校验失败，G4b-2 扩展 layout 描述后修正）；`texture` → `{ texture: { sampleType:
+ *   'float', viewDimension: '2d' } }`（深度纹理 sampleType 未建模）；
+ *   `storage-texture` → `{ storageTexture: { access: 'write-only', format: 'rgba8unorm',
+ *   viewDimension: '2d' } }`（格式 / 访问模式未建模，按写-only RGBA8 映射）；
+ * - 渲染管线固定 `frontFace: 'ccw'`；不设置 `stripIndexFormat`（索引格式由绘制命令决定，
+ *   G4b-2 编码 strip draw 时需按 indexFormat 补全）；`multisample.count` 始终显式给出；
+ * - 渲染管线 `layout` 始终创建显式 `GPUPipelineLayout`（不使用 `'auto'`），保证资源层负责
+ *   校验 group 顺序与上限；
+ * - sampler 开启各向异性（`anisotropy > 1`）时要求 `filter === 'linear'`（引擎 desc 只有
+ *   一个 filter，映射到 mag/min/mipmap 三个 filter），否则 `INVALID_ARGUMENT`。
+ *
+ * 证据等级：fake WebGPU 单测只证明调用映射、参数校验与资源生命周期（等级 1）；
+ * 真实浏览器 / 真机 WebGPU 的管线编译、格式支持与像素结果仍需 G4b-2+ 验证。
+ */
+
+import { EngineError, assertArgument } from '@ventogame/core';
+
+import type {
+  BindGroupDesc,
+  BindGroupEntry,
+  BindGroupLayoutDesc,
+  BindGroupLayoutEntry,
+  ShaderStage,
+} from '../api/bindings';
+import { deriveFeatureLevel, hasBaselineCapabilities } from '../api/capabilities';
+import type { FeatureLevel, GraphicsCapabilities } from '../api/capabilities';
+import type { GraphicsLimits } from '../api/device';
+import type {
+  BindGroupHandle,
+  BindGroupLayoutHandle,
+  BufferHandle,
+  PipelineHandle,
+  ResourceHandle,
+  SamplerHandle,
+  ShaderHandle,
+  TextureHandle,
+} from '../api/handles';
+import { allocateResourceHandle } from '../api/ids';
+import type {
+  BufferDesc,
+  BufferUsage,
+  PipelineDesc,
+  SamplerDesc,
+  ShaderBindingMeta,
+  ShaderDesc,
+  ShaderTextureBindingKind,
+  TextureDesc,
+  TextureUsage,
+  TextureWriteOptions,
+} from '../api/resources';
+import type { PixelFormat, SampleCount } from '../api/render-target';
+import { resolveRenderTargetDescriptor } from '../api/render-target';
+import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
+import {
+  BUFFER_USAGES,
+  SHADER_STAGES,
+  TEXTURE_USAGES,
+  assertFloatRenderTargetCapability,
+  assertNonNegativeInteger,
+  assertPositiveInteger,
+  assertSampleCountCapability,
+  assertShaderBindingMeta,
+  assertUploadData,
+  assertUsageList,
+  buildBindGroupLayoutEntries,
+  cloneShaderBindingMeta,
+  resolveBufferBindingRange,
+  resolvePipelineOptions,
+  resolvePipelineVertexBufferLayouts,
+  resolveSamplerDesc,
+} from '../api/validation';
+import type { PipelineVertexBufferLayout, ResolvedPipelineOptions } from '../api/validation';
+import {
+  WEBGPU_SPEC_LIMIT_DEFAULTS,
+  probeWebGPUPlatformCapabilities,
+  probeWebGPUPlatformLimits,
+  resolveWebGPUDeviceCapabilities,
+  resolveWebGPUDeviceLimits,
+} from './capabilities';
+import { WebGPUBufferUsage, WebGPUShaderStage, WebGPUTextureUsage } from './constants';
+import {
+  blendModeToWebGPU,
+  cullModeToWebGPU,
+  depthFormatToWebGPUFormat,
+  filterModeToWebGPU,
+  pixelFormatToWebGPUFormat,
+  primitiveTopologyToWebGPU,
+  vertexFormatToWebGPUFormat,
+  webgpuMipLevelCount,
+  wrapModeToWebGPU,
+} from './formats';
+import type {
+  WebGPUBindGroup,
+  WebGPUBindGroupEntry,
+  WebGPUBindGroupLayout,
+  WebGPUBindGroupLayoutDescriptor,
+  WebGPUBindGroupLayoutEntry,
+  WebGPUBindingResource,
+  WebGPUBuffer,
+  WebGPUBufferDescriptor,
+  WebGPUBufferSource,
+  WebGPUDepthStencilState,
+  WebGPUDeviceLike,
+  WebGPUExtent3D,
+  WebGPUFragmentState,
+  WebGPUImageDataLayout,
+  WebGPUPipelineLayout,
+  WebGPUPipelineLayoutDescriptor,
+  WebGPURenderPipeline,
+  WebGPURenderPipelineDescriptor,
+  WebGPUSampler,
+  WebGPUSamplerDescriptor,
+  WebGPUShaderModule,
+  WebGPUShaderModuleDescriptor,
+  WebGPUTexture,
+  WebGPUTextureCopyDestination,
+  WebGPUTextureDescriptor,
+  WebGPUTextureView,
+  WebGPUVertexBufferLayout,
+} from './context';
+
+/** `WebGPUResources` 构造选项。 */
+export interface WebGPUResourcesOptions {
+  /**
+   * 覆盖设备 caps（与默认 `probe ∩ L0 profile` 浅合并）。仅用于测试 L1/L2 门控或后续
+   * 切片；生产不得用平台探测结果直接冒充已实现能力。
+   */
+  readonly caps?: Partial<GraphicsCapabilities>;
+  /** 覆盖设备 limits（与默认 `probe ∩ L0 profile` 浅合并）。 */
+  readonly limits?: Partial<GraphicsLimits>;
+}
+
+type ResourceKind =
+  | 'buffer'
+  | 'texture'
+  | 'sampler'
+  | 'shader'
+  | 'pipeline'
+  | 'bind-group-layout'
+  | 'bind-group';
+
+interface BufferResource {
+  readonly kind: 'buffer';
+  readonly native: WebGPUBuffer;
+  readonly size: number;
+  readonly usage: readonly BufferUsage[];
+}
+
+interface TextureResource {
+  readonly kind: 'texture';
+  readonly native: WebGPUTexture;
+  readonly width: number;
+  readonly height: number;
+  readonly format: PixelFormat;
+  readonly usage: readonly TextureUsage[];
+  readonly mipmaps: boolean;
+  readonly sampleCount: SampleCount;
+  /** 懒创建并缓存的默认纹理视图（BindGroup 纹理条目复用）。destroy 时清空。 */
+  view: WebGPUTextureView | null;
+}
+
+interface SamplerResource {
+  readonly kind: 'sampler';
+  readonly native: WebGPUSampler;
+}
+
+interface ShaderResource {
+  readonly kind: 'shader';
+  readonly native: WebGPUShaderModule;
+  readonly stage: ShaderStage;
+  readonly language: 'wgsl';
+  /** WGSL 入口点（ADR-0016：createShader 时显式提供，非空）。 */
+  readonly entryPoint: string;
+  /** 构建期 binding meta（WGSL 可选）；只保存，不在运行时推断。 */
+  readonly bindings: ShaderBindingMeta | null;
+}
+
+interface PipelineResource {
+  readonly kind: 'pipeline';
+  readonly native: WebGPURenderPipeline;
+  readonly pipelineLayout: WebGPUPipelineLayout;
+  readonly bindGroupLayouts: readonly BindGroupLayoutHandle[];
+  readonly vertexBuffers: readonly PipelineVertexBufferLayout[];
+  readonly options: ResolvedPipelineOptions;
+}
+
+interface BindGroupLayoutResource {
+  readonly kind: 'bind-group-layout';
+  readonly native: WebGPUBindGroupLayout;
+  readonly entries: ReadonlyMap<number, BindGroupLayoutEntry>;
+}
+
+/** BindGroup 内规范化后的条目（保存引擎句柄与绑定范围，供 G4b-2 draw 时校验）。 */
+type BindGroupEntryRecord =
+  | {
+      readonly kind: 'buffer';
+      readonly entryKind: 'uniform-buffer' | 'storage-buffer';
+      readonly handle: BufferHandle;
+      readonly offsetBytes: number;
+      readonly sizeBytes: number;
+    }
+  | {
+      readonly kind: 'texture';
+      readonly entryKind: 'texture' | 'storage-texture';
+      readonly handle: TextureHandle;
+    }
+  | {
+      readonly kind: 'sampler';
+      readonly entryKind: 'sampler';
+      readonly handle: SamplerHandle;
+    };
+
+interface BindGroupResource {
+  readonly kind: 'bind-group';
+  readonly native: WebGPUBindGroup;
+  readonly layout: BindGroupLayoutHandle;
+  readonly entries: ReadonlyMap<number, BindGroupEntryRecord>;
+}
+
+type ResourceRecord =
+  | BufferResource
+  | TextureResource
+  | SamplerResource
+  | ShaderResource
+  | PipelineResource
+  | BindGroupLayoutResource
+  | BindGroupResource;
+
+function readPositiveLimit(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function assertKnownUsage(kind: string, value: never): never {
+  throw new EngineError('INTERNAL', `WebGPU 资源层遇到未知 ${kind}: ${String(value)}`, {
+    hint: '共享校验与实际 usage / kind 不一致；检查 api/validation.ts 的可用值表',
+  });
+}
+
+function bufferUsageFlags(usage: readonly BufferUsage[]): number {
+  let flags = WebGPUBufferUsage.COPY_DST;
+  for (const item of usage) {
+    switch (item) {
+      case 'vertex':
+        flags |= WebGPUBufferUsage.VERTEX;
+        break;
+      case 'index':
+        flags |= WebGPUBufferUsage.INDEX;
+        break;
+      case 'uniform':
+        flags |= WebGPUBufferUsage.UNIFORM;
+        break;
+      case 'storage':
+        flags |= WebGPUBufferUsage.STORAGE;
+        break;
+      case 'copy-src':
+        flags |= WebGPUBufferUsage.COPY_SRC;
+        break;
+      case 'copy-dst':
+        flags |= WebGPUBufferUsage.COPY_DST;
+        break;
+      default:
+        assertKnownUsage('BufferUsage', item);
+    }
+  }
+  return flags;
+}
+
+function textureUsageFlags(usage: readonly TextureUsage[]): number {
+  let flags = WebGPUTextureUsage.COPY_DST;
+  for (const item of usage) {
+    switch (item) {
+      case 'sampled':
+        flags |= WebGPUTextureUsage.TEXTURE_BINDING;
+        break;
+      case 'render-target':
+        flags |= WebGPUTextureUsage.RENDER_ATTACHMENT;
+        break;
+      case 'storage':
+        flags |= WebGPUTextureUsage.STORAGE_BINDING;
+        break;
+      case 'copy-src':
+        flags |= WebGPUTextureUsage.COPY_SRC;
+        break;
+      case 'copy-dst':
+        flags |= WebGPUTextureUsage.COPY_DST;
+        break;
+      default:
+        assertKnownUsage('TextureUsage', item);
+    }
+  }
+  return flags;
+}
+
+function shaderStageFlags(stages: readonly ShaderStage[]): number {
+  let flags = 0;
+  for (const stage of stages) {
+    switch (stage) {
+      case 'vertex':
+        flags |= WebGPUShaderStage.VERTEX;
+        break;
+      case 'fragment':
+        flags |= WebGPUShaderStage.FRAGMENT;
+        break;
+      case 'compute':
+        flags |= WebGPUShaderStage.COMPUTE;
+        break;
+      default:
+        assertKnownUsage('ShaderStage', stage);
+    }
+  }
+  return flags;
+}
+
+/**
+ * 设备层着色器纹理 kind 门控（与 WebGL2 `assertWebGL2ShaderTextureKind` 同语义）。
+ *
+ * loader 只做格式加载；设备 / pipeline 按 Capability 拒绝不可用的 kind：
+ * `depth-texture` → L1 `depthTextureSampling`；`storage-texture` → L2 `storageTexture`；
+ * `external-texture` 不在 L0 范围内。
+ */
+function assertShaderTextureKindSupported(
+  kind: ShaderTextureBindingKind,
+  caps: GraphicsCapabilities,
+): void {
+  switch (kind) {
+    case 'sampled-texture':
+      return;
+    case 'depth-texture':
+      if (!caps.depthTextureSampling) {
+        throw new EngineError('CAPABILITY_UNAVAILABLE', '当前设备不支持深度纹理采样（ShaderTextureBindingKind = depth-texture）', {
+          details: { kind, required: 'depthTextureSampling' },
+          hint: '深度纹理采样属于 L1（caps.depthTextureSampling）；降级为普通采样纹理，或使用支持该能力的设备',
+        });
+      }
+      return;
+    case 'storage-texture':
+      if (!caps.storageTexture) {
+        throw new EngineError('CAPABILITY_UNAVAILABLE', '当前设备不支持 Storage Texture（ShaderTextureBindingKind = storage-texture）', {
+          details: { kind, required: 'storageTexture' },
+          hint: 'storage-texture 属于 L2（caps.storageTexture）；降级为普通采样纹理，或使用具备该能力的设备',
+        });
+      }
+      return;
+    case 'external-texture':
+      throw new EngineError('CAPABILITY_UNAVAILABLE', '当前设备不支持 External Texture（ShaderTextureBindingKind = external-texture）', {
+        details: { kind, required: 'externalTexture' },
+        hint: 'external-texture 不在 WebGPU L0 能力范围内；使用常规纹理上传路径',
+      });
+    default:
+      throw new EngineError('INVALID_ARGUMENT', `未知的 ShaderTextureBindingKind: ${String(kind)}`, {
+        hint: '检查 ShaderDesc.bindings 是否来自构建期 naga meta',
+      });
+  }
+}
+
+/**
+ * WebGPU 资源 / 着色器 / 管线 / BindGroup 层（DOM-free，fake 可测）。
+ *
+ * 不实现 `GraphicsDevice`（无 beginFrame / draw / readPixels / RenderTarget）；G4b-2 的
+ * `WebGPUDevice` 将复用本层并实现帧状态机与 Pass 编码。
+ */
+export class WebGPUResources {
+  readonly caps: GraphicsCapabilities;
+  readonly limits: GraphicsLimits;
+  readonly featureLevel: FeatureLevel;
+
+  private readonly device: WebGPUDeviceLike;
+  private readonly resources = new Map<number, ResourceRecord>();
+  private readonly storageBufferOffsetAlignment: number;
+  private readonly maxStorageBufferBindingSize: number;
+
+  constructor(device: WebGPUDeviceLike, options: WebGPUResourcesOptions = {}) {
+    const platformCaps = probeWebGPUPlatformCapabilities(device);
+    const defaultCaps = resolveWebGPUDeviceCapabilities(platformCaps);
+    const caps: GraphicsCapabilities = {
+      ...defaultCaps,
+      ...(options.caps ?? {}),
+    };
+    assertArgument(
+      hasBaselineCapabilities(caps),
+      'GraphicsCapabilities 不满足 L0 基线（uniformBuffer / instancing / nonPowerOfTwoMipmap）',
+      'L0 是交付底线；设备不具备基线能力时不能创建',
+    );
+    this.caps = Object.freeze(caps);
+    this.featureLevel = deriveFeatureLevel(this.caps);
+
+    const platformLimits = probeWebGPUPlatformLimits(device);
+    const defaultLimits = resolveWebGPUDeviceLimits(platformLimits);
+    this.limits = Object.freeze({
+      ...defaultLimits,
+      ...(options.limits ?? {}),
+    });
+
+    this.device = device;
+    this.storageBufferOffsetAlignment = readPositiveLimit(
+      device.limits.minStorageBufferOffsetAlignment,
+      WEBGPU_SPEC_LIMIT_DEFAULTS.minStorageBufferOffsetAlignment,
+    );
+    this.maxStorageBufferBindingSize = readPositiveLimit(
+      device.limits.maxStorageBufferBindingSize,
+      WEBGPU_SPEC_LIMIT_DEFAULTS.maxStorageBufferBindingSize,
+    );
+  }
+
+  /** 当前未销毁的资源记录数（调试 / 测试辅助）。 */
+  get resourceCount(): number {
+    return this.resources.size;
+  }
+
+  /** 句柄是否仍在本资源表中存活（不校验 kind）。 */
+  hasResource(handle: ResourceHandle | number): boolean {
+    return this.resources.has(handle as number);
+  }
+
+  // ── 资源创建 ─────────────────────────────────────────
+
+  createBuffer(desc: BufferDesc): BufferHandle {
+    assertPositiveInteger(desc.size, 'Buffer.size');
+    assertUsageList(desc.usage, BUFFER_USAGES, 'Buffer');
+    assertArgument(
+      desc.size <= this.limits.maxBufferSize,
+      `Buffer 大小 ${desc.size} 超过上限 ${this.limits.maxBufferSize}`,
+      '拆分 Buffer 或降低大小',
+    );
+    const descriptor: WebGPUBufferDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      size: desc.size,
+      usage: bufferUsageFlags(desc.usage),
+    };
+    const native = this.invokeDevice('createBuffer', () => this.device.createBuffer(descriptor));
+    return this.allocate({
+      kind: 'buffer',
+      native,
+      size: desc.size,
+      usage: [...desc.usage],
+    }) as BufferHandle;
+  }
+
+  createTexture(desc: TextureDesc): TextureHandle {
+    const resolved = resolveRenderTargetDescriptor({
+      width: desc.width,
+      height: desc.height,
+      colorFormat: desc.format,
+      sampleCount: desc.sampleCount,
+      mipmaps: desc.mipmaps,
+    });
+    this.assertTextureSize(resolved.width, resolved.height, 'Texture');
+    assertSampleCountCapability(this.caps, resolved.sampleCount, 'Texture');
+    const usage: readonly TextureUsage[] = desc.usage ?? ['sampled'];
+    assertUsageList(usage, TEXTURE_USAGES, 'Texture');
+    if (usage.includes('render-target') && resolved.colorFormat === 'RGBA16F') {
+      assertFloatRenderTargetCapability(this.caps, 'Texture render-target');
+    }
+    if (usage.includes('storage') && !this.caps.storageTexture) {
+      throw new EngineError('CAPABILITY_UNAVAILABLE', '当前设备不支持 Storage Texture', {
+        details: { required: 'storageTexture' },
+        hint: '降级为普通采样纹理，或使用具备该能力的设备',
+      });
+    }
+    if (resolved.sampleCount !== 1) {
+      // WebGPU 规范只允许 sampleCount 1 或 4；引擎的 2x 在 WebGPU 后端不可用。
+      if (resolved.sampleCount !== 4) {
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          `WebGPU 纹理仅支持 sampleCount 1 或 4，收到 ${resolved.sampleCount}`,
+          {
+            details: { requested: resolved.sampleCount },
+            hint: 'WebGPU 规范合法值只有 1 与 4；使用 sampleCount: 1 或 4',
+          },
+        );
+      }
+      assertArgument(
+        !resolved.mipmaps,
+        'WebGPU 多重采样纹理要求 mipLevelCount 为 1（mipmaps 必须为 false）',
+        '多重采样纹理不生成 mip 链；关闭 mipmaps 或改用 sampleCount: 1',
+      );
+      assertArgument(
+        !usage.includes('storage'),
+        'WebGPU 多重采样纹理不能声明 storage 用途',
+        'MSAA 与 storage 纹理不兼容；使用 sampleCount: 1 的 storage 纹理',
+      );
+      assertArgument(
+        usage.includes('render-target'),
+        'WebGPU 多重采样纹理的 usage 必须包含 render-target',
+        'WebGPU 规范要求 sampleCount > 1 的纹理用作 RENDER_ATTACHMENT；在 usage 中加入 render-target',
+      );
+    }
+
+    const descriptor: WebGPUTextureDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      size: { width: resolved.width, height: resolved.height, depthOrArrayLayers: 1 },
+      format: pixelFormatToWebGPUFormat(resolved.colorFormat),
+      usage: textureUsageFlags(usage),
+      mipLevelCount: webgpuMipLevelCount(resolved.width, resolved.height, resolved.mipmaps),
+      sampleCount: resolved.sampleCount,
+      dimension: '2d',
+    };
+    const native = this.invokeDevice('createTexture', () => this.device.createTexture(descriptor));
+    return this.allocate({
+      kind: 'texture',
+      native,
+      width: resolved.width,
+      height: resolved.height,
+      format: resolved.colorFormat,
+      usage: [...usage],
+      mipmaps: resolved.mipmaps,
+      sampleCount: resolved.sampleCount,
+      view: null,
+    }) as TextureHandle;
+  }
+
+  /**
+   * 取得（或懒创建并缓存）纹理的默认 `WebGPUTextureView`。
+   *
+   * WebGPU BindGroup 的纹理资源必须是 texture view；默认 view 由
+   * `GPUTexture.createView()` 创建（边界句柄上的可选方法）。多次绑定复用同一 view；
+   * 纹理 destroy 后缓存清空且句柄失效（`NOT_FOUND`）。
+   */
+  getTextureView(handle: TextureHandle): WebGPUTextureView {
+    const texture = this.getResource(handle, 'texture');
+    if (texture.view !== null) {
+      return texture.view;
+    }
+    const native = texture.native;
+    const createView = native.createView;
+    if (typeof createView !== 'function') {
+      throw new EngineError(
+        'INTERNAL',
+        `WebGPU Texture 句柄缺少 createView()，无法为纹理 ${handle} 创建默认视图`,
+        {
+          hint: '适配器必须把真实 GPUTexture.createView() 桥接到 WebGPU 句柄对象的 createView 方法上',
+        },
+      );
+    }
+    const view = this.invokeDevice('Texture.createView', () => createView.call(native));
+    texture.view = view;
+    return view;
+  }
+
+  createSampler(desc: SamplerDesc): SamplerHandle {
+    const resolved = resolveSamplerDesc(desc, this.limits);
+    if (resolved.anisotropy > 1 && resolved.filter !== 'linear') {
+      // WebGPU 规范：maxAnisotropy > 1 时 magFilter / minFilter / mipmapFilter 必须都为 linear。
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `WebGPU sampler 开启各向异性（anisotropy=${resolved.anisotropy}）时 filter 必须为 linear，收到 ${resolved.filter}`,
+        {
+          details: { filter: resolved.filter, anisotropy: resolved.anisotropy },
+          hint: 'WebGPU 规范要求 maxAnisotropy > 1 时三个 filter 均为 linear；改用 filter: "linear" 或 anisotropy: 1',
+        },
+      );
+    }
+    const filter = filterModeToWebGPU(resolved.filter);
+    const wrap = wrapModeToWebGPU(resolved.wrap);
+    const descriptor: WebGPUSamplerDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      addressModeU: wrap,
+      addressModeV: wrap,
+      addressModeW: wrap,
+      magFilter: filter,
+      minFilter: filter,
+      mipmapFilter: filter,
+      maxAnisotropy: resolved.anisotropy,
+    };
+    const native = this.invokeDevice('createSampler', () => this.device.createSampler(descriptor));
+    return this.allocate({ kind: 'sampler', native }) as SamplerHandle;
+  }
+
+  createShader(desc: ShaderDesc): ShaderHandle {
+    assertArgument(
+      SHADER_STAGES.includes(desc.stage),
+      `不支持的 Shader.stage: ${String(desc.stage)}`,
+      `可用阶段：${SHADER_STAGES.join(' / ')}`,
+    );
+    if (desc.stage === 'compute' && !this.caps.compute) {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        'Shader.stage = compute，但当前设备不支持 compute',
+        {
+          details: { required: 'compute' },
+          hint: 'compute 属于 L2（caps.compute）；降级为无 compute 路径或使用支持该能力的设备',
+        },
+      );
+    }
+    if (!this.caps.shaderLanguage.includes(desc.language)) {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `当前设备不支持着色器语言 ${String(desc.language)}`,
+        {
+          details: { requested: desc.language, supported: [...this.caps.shaderLanguage] },
+          hint: 'WebGPU 只执行 WGSL（caps.shaderLanguage 仅含 wgsl）；使用 WGSL 源，禁止运行期转译',
+        },
+      );
+    }
+    if (desc.language !== 'wgsl') {
+      // WebGPU 路径只接受 WGSL；绝不运行期把 GLSL 转译为 WGSL（ADR-0008）。
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `WebGPU 只接受 WGSL 着色器，收到 ${String(desc.language)}`,
+        {
+          details: { requested: desc.language },
+          hint: 'WGSL 是唯一事实来源；GLSL ES 3.00 变体不携带进 WebGPU 路径，也不得运行期转译',
+        },
+      );
+    }
+    assertArgument(
+      typeof desc.code === 'string' && desc.code.trim().length > 0,
+      'Shader.code 不能为空',
+      '传入 WGSL 源码（ADR-0008：WGSL 是唯一事实来源）',
+    );
+    assertArgument(
+      typeof desc.entryPoint === 'string' && desc.entryPoint.trim().length > 0,
+      'WGSL Shader.entryPoint 必须是非空字符串',
+      '显式提供该 stage 的入口点名称（例如 "vs_main" / "fs_main"），避免多入口歧义',
+    );
+    let bindings: ShaderBindingMeta | null = null;
+    if (desc.bindings !== undefined) {
+      assertShaderBindingMeta(desc.bindings);
+      for (const texture of desc.bindings.textures) {
+        assertShaderTextureKindSupported(texture.kind, this.caps);
+      }
+      bindings = cloneShaderBindingMeta(desc.bindings);
+    }
+    const entryPoint = desc.entryPoint as string;
+    const descriptor: WebGPUShaderModuleDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      code: desc.code,
+    };
+    const native = this.invokeDevice('createShaderModule', () =>
+      this.device.createShaderModule(descriptor),
+    );
+    return this.allocate({
+      kind: 'shader',
+      native,
+      stage: desc.stage,
+      language: 'wgsl',
+      entryPoint,
+      bindings,
+    }) as ShaderHandle;
+  }
+
+  createBindGroupLayout(desc: BindGroupLayoutDesc): BindGroupLayoutHandle {
+    // 条目校验与 compute / storage 能力门控与 Null / WebGL2 共用同一份实现。
+    const entries = buildBindGroupLayoutEntries(desc, this.caps);
+    const webgpuEntries: WebGPUBindGroupLayoutEntry[] = [];
+    for (const entry of entries.values()) {
+      const visibility = shaderStageFlags(entry.visibility);
+      switch (entry.kind) {
+        case 'uniform-buffer':
+          webgpuEntries.push({
+            binding: entry.binding,
+            visibility,
+            buffer: { type: 'uniform' },
+          });
+          break;
+        case 'storage-buffer':
+          // 引擎 BindGroupLayoutEntry 没有 readOnly 字段：默认 read-write storage。
+          webgpuEntries.push({
+            binding: entry.binding,
+            visibility,
+            buffer: { type: 'storage' },
+          });
+          break;
+        case 'sampler':
+          // 引擎未区分 filtering / non-filtering / comparison；默认按可过滤采样器声明。
+          webgpuEntries.push({
+            binding: entry.binding,
+            visibility,
+            sampler: { type: 'filtering' },
+          });
+          break;
+        case 'texture':
+          // 引擎未建模 sampleType（深度采样）与 viewDimension；默认 2D float 采样纹理。
+          webgpuEntries.push({
+            binding: entry.binding,
+            visibility,
+            texture: { sampleType: 'float', viewDimension: '2d' },
+          });
+          break;
+        case 'storage-texture':
+          // 引擎未建模 storage texture 格式与访问模式；默认写-only、RGBA8、2D。
+          webgpuEntries.push({
+            binding: entry.binding,
+            visibility,
+            storageTexture: {
+              access: 'write-only',
+              format: 'rgba8unorm',
+              viewDimension: '2d',
+            },
+          });
+          break;
+        default:
+          assertKnownUsage('BindGroupLayoutEntryKind', entry.kind);
+      }
+    }
+    const descriptor: WebGPUBindGroupLayoutDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      entries: webgpuEntries,
+    };
+    const native = this.invokeDevice('createBindGroupLayout', () =>
+      this.device.createBindGroupLayout(descriptor),
+    );
+    return this.allocate({ kind: 'bind-group-layout', native, entries }) as BindGroupLayoutHandle;
+  }
+
+  createRenderPipeline(desc: PipelineDesc): PipelineHandle {
+    const vertexShader = this.assertShaderForStage(
+      desc.vertexShader,
+      'vertex',
+      'RenderPipeline.vertexShader',
+    );
+    const fragmentShader = this.assertShaderForStage(
+      desc.fragmentShader,
+      'fragment',
+      'RenderPipeline.fragmentShader',
+    );
+    assertArgument(
+      vertexShader.language === fragmentShader.language,
+      `RenderPipeline 两阶段语言不一致：vertexShader 为 ${vertexShader.language}，fragmentShader 为 ${fragmentShader.language}`,
+      '同一管线的两个阶段必须使用同一语言的着色器变体（不得 WGSL 与 GLSL 混用）',
+    );
+    if (vertexShader.language !== 'wgsl') {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `WebGPU 后端只支持 wgsl 管线，收到 ${vertexShader.language}`,
+        { hint: 'WebGPU 只执行 WGSL（ADR-0008）；不得在运行期转译 GLSL 变体' },
+      );
+    }
+
+    const vertexBuffers = resolvePipelineVertexBufferLayouts(desc.vertexBuffers, this.limits);
+    const layoutHandles = desc.bindGroupLayouts ?? [];
+    assertArgument(
+      Array.isArray(layoutHandles),
+      'RenderPipeline.bindGroupLayouts 必须是数组',
+      '按 group index 顺序传入 BindGroupLayoutHandle',
+    );
+    assertArgument(
+      layoutHandles.length <= this.limits.maxBindGroups,
+      `RenderPipeline.bindGroupLayouts 数量 ${layoutHandles.length} 超过 maxBindGroups=${this.limits.maxBindGroups}`,
+      '减少管线声明的绑定组布局，或使用具备更高限制的设备',
+    );
+    const nativeLayouts: WebGPUBindGroupLayout[] = [];
+    for (const layoutHandle of layoutHandles) {
+      const layout = this.getResource(layoutHandle, 'bind-group-layout');
+      nativeLayouts.push(layout.native);
+    }
+    const options = resolvePipelineOptions(desc, this.caps);
+    if (options.sampleCount !== 1 && options.sampleCount !== 4) {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `WebGPU 管线仅支持 sampleCount 1 或 4，收到 ${options.sampleCount}`,
+        {
+          details: { requested: options.sampleCount },
+          hint: 'WebGPU 规范合法采样数只有 1 与 4；使用 sampleCount: 1 或 4',
+        },
+      );
+    }
+
+    const pipelineLayoutDescriptor: WebGPUPipelineLayoutDescriptor = {
+      ...(desc.label === undefined ? {} : { label: `${desc.label}:layout` }),
+      bindGroupLayouts: nativeLayouts,
+    };
+    const pipelineLayout = this.invokeDevice('createPipelineLayout', () =>
+      this.device.createPipelineLayout(pipelineLayoutDescriptor),
+    );
+
+    // WebGPU vertex.buffers 的下标即槽位；引擎 slot 可稀疏，空缺用 null 占位
+    // （规范 GPUVertexState.buffers 为 sequence<GPUVertexBufferLayout?>）。
+    const buffers: (WebGPUVertexBufferLayout | null)[] = [];
+    for (const layout of vertexBuffers) {
+      while (buffers.length <= layout.slot) {
+        buffers.push(null);
+      }
+      buffers[layout.slot] = {
+        arrayStride: layout.arrayStride,
+        stepMode: layout.stepMode,
+        attributes: layout.attributes.map((attribute) => ({
+          format: vertexFormatToWebGPUFormat(attribute.format),
+          offset: attribute.offset,
+          shaderLocation: attribute.shaderLocation,
+        })),
+      };
+    }
+
+    const blend = blendModeToWebGPU(options.blend);
+    const colorTarget = {
+      format: pixelFormatToWebGPUFormat(options.colorFormat),
+      ...(blend === undefined ? {} : { blend }),
+    };
+    const fragment: WebGPUFragmentState = {
+      module: fragmentShader.native,
+      entryPoint: fragmentShader.entryPoint,
+      targets: [colorTarget],
+    };
+
+    let depthStencil: WebGPUDepthStencilState | undefined;
+    if (options.depthFormat !== null) {
+      // ADR-0019 §3：WebGL2 depthTest=false 时关闭 DEPTH_TEST，不测试也不写深度；
+      // WebGPU 没有独立的 depth test 开关，用 depthCompare='always' + 关闭写入对齐。
+      depthStencil = {
+        format: depthFormatToWebGPUFormat(options.depthFormat),
+        depthWriteEnabled: options.depthTest && options.depthWrite,
+        depthCompare: options.depthTest ? 'less' : 'always',
+      };
+    }
+
+    const descriptor: WebGPURenderPipelineDescriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      layout: pipelineLayout,
+      vertex: {
+        module: vertexShader.native,
+        entryPoint: vertexShader.entryPoint,
+        buffers,
+      },
+      primitive: {
+        topology: primitiveTopologyToWebGPU(options.primitive),
+        // ADR-0019 §3：正面绕序固定为 CCW。
+        frontFace: 'ccw',
+        cullMode: cullModeToWebGPU(options.cullMode),
+      },
+      ...(depthStencil === undefined ? {} : { depthStencil }),
+      multisample: { count: options.sampleCount },
+      fragment,
+    };
+
+    const native = this.invokeDevice('createRenderPipeline', () => {
+      const created = this.device.createRenderPipeline(descriptor);
+      const thenable = created as unknown as { readonly then?: unknown } | null | undefined;
+      if (
+        thenable !== null &&
+        thenable !== undefined &&
+        typeof thenable.then === 'function'
+      ) {
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          'WebGPU 设备返回了异步管线 Promise，当前同步资源层无法使用',
+          {
+            hint: '适配器必须提供同步 createRenderPipeline；异步管线编译（caps.asyncPipelineCompile）留待后续切片',
+          },
+        );
+      }
+      return created;
+    });
+
+    return this.allocate({
+      kind: 'pipeline',
+      native,
+      pipelineLayout,
+      bindGroupLayouts: [...layoutHandles],
+      vertexBuffers,
+      options,
+    }) as PipelineHandle;
+  }
+
+  createBindGroup(desc: BindGroupDesc): BindGroupHandle {
+    const layout = this.getResource(desc.layout, 'bind-group-layout');
+    assertArgument(
+      Array.isArray(desc.entries),
+      'BindGroup.entries 必须是数组',
+      '按 layout 的 binding 逐个提供资源绑定',
+    );
+
+    const byBinding = new Map<number, BindGroupEntry>();
+    for (const entry of desc.entries) {
+      assertArgument(
+        entry !== null && typeof entry === 'object',
+        'BindGroup.entries 的每一项必须是对象',
+        '每项形如 { binding, buffer | texture | sampler }',
+      );
+      assertArgument(
+        Number.isInteger(entry.binding) && entry.binding >= 0,
+        `BindGroup.entries 的 binding 必须是非负整数，收到 ${String(entry.binding)}`,
+        'binding 必须与 layout 声明一致',
+      );
+      assertArgument(
+        !byBinding.has(entry.binding),
+        `BindGroup 的 binding ${entry.binding} 重复`,
+        '每个 binding 只能提供一个资源',
+      );
+      byBinding.set(entry.binding, entry);
+    }
+
+    for (const binding of layout.entries.keys()) {
+      assertArgument(
+        byBinding.has(binding),
+        `BindGroup 缺少 layout 声明的 binding ${binding}`,
+        'entries 必须与 layout 的 binding 一一对应',
+      );
+    }
+
+    const records = new Map<number, BindGroupEntryRecord>();
+    const webgpuEntries: WebGPUBindGroupEntry[] = [];
+    for (const entry of byBinding.values()) {
+      const layoutEntry = layout.entries.get(entry.binding);
+      assertArgument(
+        layoutEntry !== undefined,
+        `BindGroup 的 binding ${entry.binding} 不在 layout 中`,
+        'entries 必须与 layout 的 binding 一一对应',
+      );
+      const resolved = this.resolveBindGroupEntry(layoutEntry, entry);
+      records.set(entry.binding, resolved.record);
+      webgpuEntries.push({ binding: entry.binding, resource: resolved.resource });
+    }
+
+    const descriptor = {
+      ...(desc.label === undefined ? {} : { label: desc.label }),
+      layout: layout.native,
+      entries: webgpuEntries,
+    };
+    const native = this.invokeDevice('createBindGroup', () =>
+      this.device.createBindGroup(descriptor),
+    );
+    return this.allocate({
+      kind: 'bind-group',
+      native,
+      layout: desc.layout,
+      entries: records,
+    }) as BindGroupHandle;
+  }
+
+  // ── 队列上传 ─────────────────────────────────────────
+
+  writeBuffer(
+    handle: BufferHandle,
+    data: ArrayBuffer | ArrayBufferView,
+    offsetBytes = 0,
+  ): void {
+    const buffer = this.getResource(handle, 'buffer');
+    assertNonNegativeInteger(offsetBytes, 'writeBuffer.offsetBytes');
+    const byteLength = assertUploadData(data, 'writeBuffer.data');
+    assertArgument(
+      offsetBytes + byteLength <= buffer.size,
+      `writeBuffer 越界：offset ${offsetBytes} + ${byteLength} 字节超过 buffer.size ${buffer.size}`,
+      '缩小写入范围或创建更大的 Buffer',
+    );
+    // WebGPU queue.writeBuffer 规范要求：bufferOffset 与 contentsSize 均为 4 的倍数。
+    assertArgument(
+      offsetBytes % 4 === 0,
+      `writeBuffer.offsetBytes ${offsetBytes} 未按 WebGPU 4 字节对齐`,
+      'WebGPU queue.writeBuffer 要求 bufferOffset 为 4 的倍数；按 4 字节边界写入',
+    );
+    assertArgument(
+      byteLength % 4 === 0,
+      `writeBuffer.data 字节数 ${byteLength} 不是 WebGPU 要求的 4 的倍数`,
+      'WebGPU queue.writeBuffer 要求写入字节数为 4 的倍数；补齐数据或整块写入',
+    );
+    const payload: WebGPUBufferSource = data;
+    this.invokeDeviceVoid('queue.writeBuffer', () => {
+      this.device.queue.writeBuffer(buffer.native, offsetBytes, payload);
+    });
+  }
+
+  writeTexture(
+    handle: TextureHandle,
+    data: ArrayBuffer | ArrayBufferView,
+    options: TextureWriteOptions = {},
+  ): void {
+    const texture = this.getResource(handle, 'texture');
+    const layout = resolveTextureWriteLayout(
+      {
+        width: texture.width,
+        height: texture.height,
+        format: texture.format,
+        mipmaps: texture.mipmaps,
+        sampleCount: texture.sampleCount,
+      },
+      options,
+    );
+    const byteLength = byteLengthOfView(data);
+    assertArgument(
+      byteLength >= layout.requiredBytes,
+      `writeTexture.data 长度 ${byteLength} 不足，至少需要 ${layout.requiredBytes} 字节`,
+      '按 bytesPerRow 与 height 计算数据大小，或减小写入区域',
+    );
+    const destination: WebGPUTextureCopyDestination = {
+      texture: texture.native,
+      mipLevel: layout.mipLevel,
+      origin: [layout.originX, layout.originY, 0],
+    };
+    // WebGPU writeTexture 无 bytesPerRow / offset 的 256 字节对齐要求（与
+    // copyBufferToTexture 不同）；共享布局已保证整像素行步进与数据长度。
+    const dataLayout: WebGPUImageDataLayout = {
+      offset: 0,
+      bytesPerRow: layout.bytesPerRow,
+      rowsPerImage: layout.height,
+    };
+    const size: WebGPUExtent3D = {
+      width: layout.width,
+      height: layout.height,
+      depthOrArrayLayers: 1,
+    };
+    const payload: WebGPUBufferSource = data;
+    this.invokeDeviceVoid('queue.writeTexture', () => {
+      this.device.queue.writeTexture(destination, payload, dataLayout, size);
+    });
+    // 注意：`mipmaps: true` 的自动 mip 链生成需要命令编码 / 渲染通道（G4b-2）；
+    // 本切片只创建完整 mipLevelCount，不在此处生成 mip 数据。
+  }
+
+  // ── 销毁 ─────────────────────────────────────────────
+
+  destroy(handle: ResourceHandle): void {
+    const id = handle as number;
+    const resource = this.resources.get(id);
+    if (resource === undefined) {
+      throw new EngineError('NOT_FOUND', `GPU 资源句柄 ${id} 不存在或已释放`, {
+        hint: '每个资源句柄只能 destroy 一次',
+      });
+    }
+    // 先移除记录，保证底层 destroy 抛错时句柄状态仍为已释放（与 WebGL2 一致）。
+    this.resources.delete(id);
+    switch (resource.kind) {
+      case 'buffer': {
+        const native = resource.native;
+        const destroyNative = native.destroy;
+        if (typeof destroyNative === 'function') {
+          this.invokeDeviceVoid('Buffer.destroy', () => {
+            destroyNative.call(native);
+          });
+        }
+        break;
+      }
+      case 'texture': {
+        resource.view = null;
+        const native = resource.native;
+        const destroyNative = native.destroy;
+        if (typeof destroyNative === 'function') {
+          this.invokeDeviceVoid('Texture.destroy', () => {
+            destroyNative.call(native);
+          });
+        }
+        break;
+      }
+      case 'sampler':
+      case 'shader':
+      case 'pipeline':
+      case 'bind-group-layout':
+      case 'bind-group':
+        // WebGPU 这些对象没有 destroy API；仅移除引擎记录。
+        break;
+    }
+  }
+
+  // ── 内部：分配 / 设备调用 ────────────────────────────
+
+  private allocate(record: ResourceRecord): number {
+    const id = allocateResourceHandle();
+    this.resources.set(id, record);
+    return id;
+  }
+
+  /**
+   * 调用返回句柄 / 值的设备方法：保留 EngineError，其它异常包装为
+   * `EngineError('INTERNAL', { cause })`；返回 null/undefined 视为 INTERNAL。
+   */
+  private invokeDevice<T>(operation: string, action: () => T): T {
+    let result: T;
+    try {
+      result = action();
+    } catch (error) {
+      if (error instanceof EngineError) throw error;
+      throw new EngineError('INTERNAL', `WebGPU ${operation} 调用失败`, {
+        cause: error,
+        details: { operation },
+        hint: '平台适配器或 WebGPU 设备抛出了非 EngineError；确认设备状态 / 描述符，或由适配器转换为 EngineError',
+      });
+    }
+    if (result === null || result === undefined) {
+      throw new EngineError('INTERNAL', `WebGPU ${operation} 返回空句柄`, {
+        details: { operation },
+        hint: 'WebGPU 设备创建方法必须返回有效句柄；检查适配器实现或设备是否已丢失',
+      });
+    }
+    return result;
+  }
+
+  /** 调用无返回值的设备方法：异常处理同 `invokeDevice`。 */
+  private invokeDeviceVoid(operation: string, action: () => void): void {
+    try {
+      action();
+    } catch (error) {
+      if (error instanceof EngineError) throw error;
+      throw new EngineError('INTERNAL', `WebGPU ${operation} 调用失败`, {
+        cause: error,
+        details: { operation },
+        hint: '平台适配器或 WebGPU 设备抛出了非 EngineError；确认设备状态 / 描述符，或由适配器转换为 EngineError',
+      });
+    }
+  }
+
+  // ── 内部：资源查找 / 校验 ────────────────────────────
+
+  private getResource<K extends ResourceKind>(
+    handle: number,
+    kind: K,
+  ): Extract<ResourceRecord, { kind: K }> {
+    const entry = this.resources.get(handle);
+    if (entry === undefined) {
+      throw new EngineError('NOT_FOUND', `GPU 资源句柄 ${handle} 不存在或已释放`, {
+        hint: '检查是否已 destroy，或句柄来自其他 WebGPUResources / 设备',
+      });
+    }
+    if (entry.kind !== kind) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `句柄 ${handle} 类型为 ${entry.kind}，期望 ${kind}`,
+        { hint: '渲染指令传入的句柄类型必须匹配' },
+      );
+    }
+    return entry as Extract<ResourceRecord, { kind: K }>;
+  }
+
+  private assertShaderForStage(
+    handle: unknown,
+    expected: ShaderStage,
+    context: string,
+  ): ShaderResource {
+    assertArgument(
+      typeof handle === 'number' && Number.isInteger(handle) && handle > 0,
+      `${context} 必须是 shader 句柄，收到 ${String(handle)}`,
+      '传入 createShader() 返回的 ShaderHandle',
+    );
+    const shader = this.getResource(handle, 'shader');
+    assertArgument(
+      shader.stage === expected,
+      `${context} 的阶段是 ${shader.stage}，期望 ${expected}`,
+      `为 ${expected} 阶段创建独立的 ShaderHandle（ADR-0016：一个句柄对应一个 stage）`,
+    );
+    return shader;
+  }
+
+  private assertTextureSize(width: number, height: number, context: string): void {
+    assertArgument(
+      width <= this.limits.maxTextureDimension2D && height <= this.limits.maxTextureDimension2D,
+      `${context} 尺寸 ${width}×${height} 超过 maxTextureDimension2D=${this.limits.maxTextureDimension2D}`,
+      '缩小尺寸或拆分纹理',
+    );
+  }
+
+  private resolveBindGroupEntry(
+    layoutEntry: BindGroupLayoutEntry,
+    entry: BindGroupEntry,
+  ): { readonly record: BindGroupEntryRecord; readonly resource: WebGPUBindingResource } {
+    const raw = entry as unknown as {
+      readonly buffer?: unknown;
+      readonly texture?: unknown;
+      readonly sampler?: unknown;
+      readonly offsetBytes?: unknown;
+      readonly sizeBytes?: unknown;
+    };
+    const present = [raw.buffer, raw.texture, raw.sampler].filter(
+      (value) => value !== undefined,
+    ).length;
+    assertArgument(
+      present === 1,
+      `BindGroup 的 binding ${entry.binding} 必须且只能提供 buffer / texture / sampler 之一`,
+      '每个 entry 只能绑定一个资源',
+    );
+
+    switch (layoutEntry.kind) {
+      case 'uniform-buffer': {
+        assertArgument(
+          raw.buffer !== undefined,
+          `binding ${entry.binding} 在 layout 中声明为 uniform-buffer，但 entry 没有提供 buffer`,
+          '资源类型必须与 layout 声明的 kind 匹配',
+        );
+        const bufferHandle = raw.buffer as BufferHandle;
+        const buffer = this.getResource(bufferHandle, 'buffer');
+        assertArgument(
+          buffer.usage.includes('uniform'),
+          `binding ${entry.binding} 绑定的 Buffer 缺少 'uniform' 用途`,
+          'uniform-buffer 绑定要求 Buffer 创建时 usage 含 uniform',
+        );
+        const range = resolveBufferBindingRange({
+          bufferSize: buffer.size,
+          offsetBytes: raw.offsetBytes,
+          sizeBytes: raw.sizeBytes,
+          binding: entry.binding,
+        });
+        const alignment = this.limits.uniformBufferOffsetAlignment;
+        assertArgument(
+          range.offsetBytes % alignment === 0,
+          `binding ${entry.binding} 的 offsetBytes ${range.offsetBytes} 未按 uniformBufferOffsetAlignment=${alignment} 对齐`,
+          'Uniform Buffer 偏移必须是 uniformBufferOffsetAlignment 的整数倍（WebGPU minUniformBufferOffsetAlignment）',
+        );
+        assertArgument(
+          range.sizeBytes <= this.limits.maxUniformBlockSize,
+          `binding ${entry.binding} 的绑定长度 ${range.sizeBytes} 超过 maxUniformBlockSize=${this.limits.maxUniformBlockSize}`,
+          '指定更小的 sizeBytes（<= limits.maxUniformBlockSize / maxUniformBufferBindingSize），或使用更大限制的设备',
+        );
+        return {
+          record: {
+            kind: 'buffer',
+            entryKind: 'uniform-buffer',
+            handle: bufferHandle,
+            offsetBytes: range.offsetBytes,
+            sizeBytes: range.sizeBytes,
+          },
+          resource: {
+            buffer: buffer.native,
+            offset: range.offsetBytes,
+            size: range.sizeBytes,
+          },
+        };
+      }
+      case 'storage-buffer': {
+        assertArgument(
+          raw.buffer !== undefined,
+          `binding ${entry.binding} 在 layout 中声明为 storage-buffer，但 entry 没有提供 buffer`,
+          '资源类型必须与 layout 声明的 kind 匹配',
+        );
+        const bufferHandle = raw.buffer as BufferHandle;
+        const buffer = this.getResource(bufferHandle, 'buffer');
+        assertArgument(
+          buffer.usage.includes('storage'),
+          `binding ${entry.binding} 绑定的 Buffer 缺少 'storage' 用途`,
+          'storage-buffer 绑定要求 Buffer 创建时 usage 含 storage',
+        );
+        const range = resolveBufferBindingRange({
+          bufferSize: buffer.size,
+          offsetBytes: raw.offsetBytes,
+          sizeBytes: raw.sizeBytes,
+          binding: entry.binding,
+        });
+        assertArgument(
+          range.offsetBytes % this.storageBufferOffsetAlignment === 0,
+          `binding ${entry.binding} 的 offsetBytes ${range.offsetBytes} 未按 minStorageBufferOffsetAlignment=${this.storageBufferOffsetAlignment} 对齐`,
+          'Storage Buffer 偏移必须是 minStorageBufferOffsetAlignment 的整数倍（WebGPU 规范）',
+        );
+        assertArgument(
+          range.sizeBytes % 4 === 0,
+          `binding ${entry.binding} 的绑定长度 ${range.sizeBytes} 不是 4 的倍数`,
+          'WebGPU storage buffer 有效绑定大小必须是 4 的字节倍数',
+        );
+        assertArgument(
+          range.sizeBytes <= this.maxStorageBufferBindingSize,
+          `binding ${entry.binding} 的绑定长度 ${range.sizeBytes} 超过 maxStorageBufferBindingSize=${this.maxStorageBufferBindingSize}`,
+          '指定更小的 sizeBytes，或使用具备更高 storage buffer 限制的设备',
+        );
+        return {
+          record: {
+            kind: 'buffer',
+            entryKind: 'storage-buffer',
+            handle: bufferHandle,
+            offsetBytes: range.offsetBytes,
+            sizeBytes: range.sizeBytes,
+          },
+          resource: {
+            buffer: buffer.native,
+            offset: range.offsetBytes,
+            size: range.sizeBytes,
+          },
+        };
+      }
+      case 'texture': {
+        assertArgument(
+          raw.texture !== undefined,
+          `binding ${entry.binding} 在 layout 中声明为 texture，但 entry 没有提供 texture`,
+          '资源类型必须与 layout 声明的 kind 匹配',
+        );
+        const textureHandle = raw.texture as TextureHandle;
+        const texture = this.getResource(textureHandle, 'texture');
+        assertArgument(
+          texture.usage.includes('sampled'),
+          `binding ${entry.binding} 绑定的 Texture 缺少 'sampled' 用途`,
+          'texture 绑定要求 Texture 创建时 usage 含 sampled',
+        );
+        const view = this.getTextureView(textureHandle);
+        return {
+          record: { kind: 'texture', entryKind: 'texture', handle: textureHandle },
+          resource: { textureView: view },
+        };
+      }
+      case 'storage-texture': {
+        assertArgument(
+          raw.texture !== undefined,
+          `binding ${entry.binding} 在 layout 中声明为 storage-texture，但 entry 没有提供 texture`,
+          '资源类型必须与 layout 声明的 kind 匹配',
+        );
+        const textureHandle = raw.texture as TextureHandle;
+        const texture = this.getResource(textureHandle, 'texture');
+        assertArgument(
+          texture.usage.includes('storage'),
+          `binding ${entry.binding} 绑定的 Texture 缺少 'storage' 用途`,
+          'storage-texture 绑定要求 Texture 创建时 usage 含 storage',
+        );
+        const view = this.getTextureView(textureHandle);
+        return {
+          record: { kind: 'texture', entryKind: 'storage-texture', handle: textureHandle },
+          resource: { textureView: view },
+        };
+      }
+      case 'sampler': {
+        assertArgument(
+          raw.sampler !== undefined,
+          `binding ${entry.binding} 在 layout 中声明为 sampler，但 entry 没有提供 sampler`,
+          '资源类型必须与 layout 声明的 kind 匹配',
+        );
+        const samplerHandle = raw.sampler as SamplerHandle;
+        const sampler = this.getResource(samplerHandle, 'sampler');
+        return {
+          record: { kind: 'sampler', entryKind: 'sampler', handle: samplerHandle },
+          resource: { sampler: sampler.native },
+        };
+      }
+      default:
+        return assertKnownUsage('BindGroupLayoutEntryKind', layoutEntry.kind);
+    }
+  }
+}

@@ -255,6 +255,18 @@ describe('BrowserPlatform 基本属性与能力', () => {
     });
   });
 
+  test('audio 能力如实：注入环境无音频构造器时全 false、voice 预算 0', () => {
+    const platform = new BrowserPlatform(createEnv().options);
+    expect(platform.audio.capabilities).toEqual({
+      streamPlayback: false,
+      bufferPlayback: false,
+      decode: false,
+      webAudio: false,
+      maxConcurrentVoices: 0,
+    });
+    expect(platform.audio.maxConcurrentVoices).toBe(0);
+  });
+
   test('worker capability 按 Worker 构造器是否存在', () => {
     const env = createEnv();
     const withWorker = new BrowserPlatform({ ...env.options, Worker: class FakeWorker {} });

@@ -88,6 +88,8 @@ export const WEBGPU_SPEC_LIMIT_DEFAULTS: Readonly<Required<WebGPULimitsLike>> = 
   minUniformBufferOffsetAlignment: 256,
   maxStorageBuffersPerShaderStage: 8,
   maxStorageTexturesPerShaderStage: 4,
+  maxStorageBufferBindingSize: 128 * 1024 * 1024,
+  minStorageBufferOffsetAlignment: 256,
   maxComputeWorkgroupsPerDimension: 65535,
   maxBufferSize: 256 * 1024 * 1024,
 });
