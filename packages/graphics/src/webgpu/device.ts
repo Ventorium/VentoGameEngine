@@ -10,13 +10,17 @@
  *   submit / present / abortFrame 后清空缓存；可选屏幕深度纹理延迟创建并随尺寸同步；
  * - 帧状态机（ADR-0017）：beginFrame / submit / present / abortFrame；submit 时
  *   finish + queue.submit；abort 不提交；
- * - `readPixels` / `readPixelsAsync`：本切片固定 `CAPABILITY_UNAVAILABLE` 占位
- *   （ADR-0025 允许）；真实 WebGPU 异步回读（copyTextureToBuffer + staging mapAsync、
- *   行填充去除、资源释放）属 G4b-2b。
+ * - 像素回读（ADR-0020 / ADR-0025）：同步 `readPixels` 固定 `CAPABILITY_UNAVAILABLE`
+ *   （WebGPU 没有合法的同步等待路径，hint 指向 `readPixelsAsync` / `captureScreenshotAsync`）；
+ *   异步 `readPixelsAsync` 走 `copyTextureToBuffer` + staging Buffer（`MAP_READ | COPY_DST`）
+ *   + `mapAsync(WebGPUMapMode.READ)` + `getMappedRange` + 256 字节行去填充，离屏目标回读
+ *   当前颜色纹理、屏幕目标向 `WebGPUScreenProvider.getCurrentTexture()` 取当前纹理；
+ *   错误一律以 rejected Promise 返回，失败 / 成功路径都 unmap + destroy staging Buffer。
  *
  * 本切片不实现（明示遗留）：
  * - MRT（当前 WebGPU pipeline 仅单 color target；多目标在 `validateTargetCount` 明确拒绝）；
- * - MSAA resolve（caps.msaa 默认 1；注入更高 caps 时仅能作为渲染附件，colorTexture 为 null）；
+ * - MSAA resolve（caps.msaa 默认 1；注入更高 caps 时仅能作为渲染附件，colorTexture 为 null；
+ *   `readPixelsAsync` 对 sampleCount > 1 目标报 `CAPABILITY_UNAVAILABLE`）；
  * - mipmap 链生成（仅分配 mipLevelCount）；
  * - storage texture / buffer 的绘制绑定校验（L0 不涉及；由资源层能力门控）；
  * - compute pass、device lost 事件 / 恢复、真实浏览器 / 真机 WebGPU 适配器验证。
@@ -76,13 +80,19 @@ import { resolveRenderTargetDescriptor } from '../api/render-target';
 import {
   assertFloatRenderTargetCapability,
   assertSampleCountCapability,
+  resolveReadPixelsRegion,
 } from '../api/validation';
+import { WebGPUBufferUsage, WebGPUMapMode } from './constants';
 import type {
   WebGPUCommandEncoder,
   WebGPUDeviceLike,
+  WebGPUExtent3D,
   WebGPURenderPassColorAttachment,
   WebGPURenderPassDepthStencilAttachment,
   WebGPURenderPassDescriptor,
+  WebGPUBuffer,
+  WebGPUTexelCopyBufferInfo,
+  WebGPUTexelCopyTextureInfo,
   WebGPUTexture,
   WebGPUTextureView,
 } from './context';
@@ -176,6 +186,26 @@ function assertPositiveSafeInteger(value: unknown, name: string): asserts value 
     `${name} 必须是正安全整数，收到 ${String(value)}`,
     `${name} 至少为 1，且不能是小数 / NaN / Infinity`,
   );
+}
+
+/** WebGPU `copyTextureToBuffer` 的行步进对齐（规范要求 `bytesPerRow` 为 256 的倍数）。 */
+const READBACK_BYTES_PER_ROW_ALIGNMENT = 256;
+
+/**
+ * 异步回读中的原生 WebGPU 调用错误包装（ADR-0025）：
+ * 保留 `EngineError`，其它异常包装为 `EngineError('INTERNAL', { cause, details: { operation: 'readPixelsAsync', stage }, hint })`。
+ */
+function invokeReadPixelsNative<T>(stage: string, action: () => T, hint: string): T {
+  try {
+    return action();
+  } catch (error) {
+    if (error instanceof EngineError) throw error;
+    throw new EngineError('INTERNAL', `WebGPU readPixelsAsync ${stage} 调用失败`, {
+      cause: error,
+      details: { operation: 'readPixelsAsync', stage },
+      hint,
+    });
+  }
 }
 
 function resolvedDescriptorFields(
@@ -514,7 +544,7 @@ export class WebGPUDevice implements GraphicsDevice {
     this.screenFrameTexture = null;
   }
 
-  // ── 像素回读（ADR-0020 / ADR-0025；G4b-2a 占位） ─────
+  // ── 像素回读（ADR-0020 / ADR-0025；G4b-2b 异步实现） ─────
 
   readPixels(_target: RenderTargetId, _options: ReadPixelsOptions = {}): ReadPixelsResult {
     throw new EngineError(
@@ -522,23 +552,310 @@ export class WebGPUDevice implements GraphicsDevice {
       'WebGPU 后端不支持同步 readPixels（WebGPU 像素回读必须异步）',
       {
         details: { operation: 'readPixels' },
-        hint: '使用 readPixelsAsync(...) 或 captureScreenshotAsync()；WebGPU 异步像素回读（copyTextureToBuffer + mapAsync）属 G4b-2b',
+        hint: '使用 readPixelsAsync(...) 或 captureScreenshotAsync()；WebGPU 无法在不阻塞主线程的前提下同步等待 GPU 读回',
       },
     );
   }
 
+  /**
+   * WebGPU 真实异步像素回读（ADR-0025 §1；G4b-2b）。
+   *
+   * 校验顺序与 WebGL2 同步 `readPixels` 对齐：打开帧（INVALID_STATE）→ 目标归属 / 存活
+   * （NOT_FOUND）→ 格式 / 采样数（CAPABILITY_UNAVAILABLE）→ 区域（INVALID_ARGUMENT）。
+   * 流程：staging Buffer（`MAP_READ | COPY_DST`）→ `copyTextureToBuffer` → `finish` →
+   * `queue.submit` → `mapAsync(WebGPUMapMode.READ)` → `getMappedRange` → 按 256 字节对齐的
+   * `bytesPerRow` 逐行剔除 padding → `unmap` + `destroy`。
+   *
+   * 所有错误（包括校验错误）都以 rejected Promise 返回，不改变帧状态机。
+   */
   async readPixelsAsync(
-    _target: RenderTargetId,
-    _options: ReadPixelsOptions = {},
+    targetId: RenderTargetId,
+    options: ReadPixelsOptions = {},
   ): Promise<ReadPixelsResult> {
-    throw new EngineError(
-      'CAPABILITY_UNAVAILABLE',
-      'WebGPU 后端异步 readPixelsAsync 尚未实现（G4b-2a 占位）',
-      {
-        details: { operation: 'readPixelsAsync' },
-        hint: '真实 WebGPU 异步回读（staging buffer + copyTextureToBuffer + mapAsync + 行去填充）属 G4b-2b；当前请使用支持同步回读的后端或等待后续切片',
-      },
-    );
+    if (this.pendingEncoder !== null) {
+      throw new EngineError('INVALID_STATE', '帧打开期间不能 readPixels', {
+        hint: '在 submit() / abortFrame() 之后或 present() 之后的帧边界调用 readPixels / readPixelsAsync（ADR-0020 / ADR-0025）',
+      });
+    }
+    const target = this.targets.get(targetId);
+    const state = this.targetStates.get(targetId);
+    if (target === undefined || state === undefined || target.destroyed) {
+      throw new EngineError(
+        'NOT_FOUND',
+        `RenderTarget #${targetId} 不存在、已销毁或不属于当前设备`,
+        { hint: '传入由当前 GraphicsDevice 创建且未 destroy 的 RenderTargetId' },
+      );
+    }
+
+    const colorFormat =
+      state.kind === 'screen' ? (this.screenProvider.format ?? 'RGBA8') : target.colorFormat;
+    if (colorFormat !== 'RGBA8') {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `L0 readPixels 仅支持 RGBA8 目标，RenderTarget #${targetId} 的颜色格式为 ${colorFormat}`,
+        {
+          details: { format: colorFormat, target: targetId },
+          hint: 'L0 仅支持 RGBA8 回读；使用 RGBA8 RenderTarget，或等待后续格式支持切片',
+        },
+      );
+    }
+    if (target.sampleCount !== 1) {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `WebGPU readPixelsAsync 仅支持 sampleCount = 1 的目标，RenderTarget #${targetId} 的 sampleCount 为 ${target.sampleCount}`,
+        {
+          details: { sampleCount: target.sampleCount, target: targetId },
+          hint: 'WebGPU copyTextureToBuffer 不能直接读取多重采样纹理；先 resolve 到单采样目标，或使用 sampleCount: 1 的目标',
+        },
+      );
+    }
+
+    const region = resolveReadPixelsRegion(target.width, target.height, options);
+    const rowBytes = region.width * 4;
+    const bytesPerRow =
+      Math.ceil(rowBytes / READBACK_BYTES_PER_ROW_ALIGNMENT) * READBACK_BYTES_PER_ROW_ALIGNMENT;
+    const stagingSize = bytesPerRow * region.height;
+    if (!Number.isSafeInteger(bytesPerRow) || !Number.isSafeInteger(stagingSize) || stagingSize <= 0) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `readPixelsAsync 回读区域 ${region.width}×${region.height} 的 staging 大小超出安全整数范围`,
+        {
+          details: { operation: 'readPixelsAsync', width: region.width, height: region.height },
+          hint: '缩小回读区域（width / height）',
+        },
+      );
+    }
+    if (stagingSize > this.limits.maxBufferSize) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `readPixelsAsync 回读区域 ${region.width}×${region.height} 需要 staging buffer ${stagingSize} 字节，超过 maxBufferSize=${this.limits.maxBufferSize}`,
+        {
+          details: {
+            operation: 'readPixelsAsync',
+            requiredBytes: stagingSize,
+            maxBufferSize: this.limits.maxBufferSize,
+          },
+          hint: '缩小回读区域（width / height）或使用具备更大 maxBufferSize 的设备',
+        },
+      );
+    }
+
+    // 离屏目标使用当前原生颜色纹理（resize 后记录已指向新纹理）；屏幕目标按 provider
+    // 当前纹理缓存策略获取（缓存有效时复用，submit / present / abortFrame 后重新获取）。
+    const texture: WebGPUTexture =
+      state.kind === 'screen' ? this.ensureScreenFrameTexture().texture : state.colorNative;
+
+    let staging: WebGPUBuffer | null = null;
+    let mapped = false;
+    try {
+      const labelBase = this.label === undefined ? 'WebGPU' : this.label;
+      const created = invokeReadPixelsNative(
+        'createBuffer',
+        () =>
+          this.deviceLike.createBuffer({
+            label: `${labelBase}:readPixelsAsync:${targetId}`,
+            size: stagingSize,
+            usage: WebGPUBufferUsage.MAP_READ | WebGPUBufferUsage.COPY_DST,
+          }),
+        '检查 WebGPU 设备是否已丢失、size 是否为安全正整数，或由适配器桥接 createBuffer',
+      );
+      if (created === null || created === undefined || typeof created !== 'object') {
+        throw new EngineError('INTERNAL', 'WebGPU createBuffer 返回空句柄（readPixelsAsync staging buffer）', {
+          details: { operation: 'readPixelsAsync', stage: 'createBuffer' },
+          hint: 'WebGPU 设备 createBuffer 必须返回有效 Buffer 句柄；检查适配器实现或设备是否已丢失',
+        });
+      }
+      const stagingBuffer: WebGPUBuffer = created;
+      staging = stagingBuffer;
+
+      const mapAsync = stagingBuffer.mapAsync;
+      const getMappedRange = stagingBuffer.getMappedRange;
+      const unmap = stagingBuffer.unmap;
+      if (
+        typeof mapAsync !== 'function' ||
+        typeof getMappedRange !== 'function' ||
+        typeof unmap !== 'function'
+      ) {
+        const missing: string[] = [];
+        if (typeof mapAsync !== 'function') missing.push('mapAsync');
+        if (typeof getMappedRange !== 'function') missing.push('getMappedRange');
+        if (typeof unmap !== 'function') missing.push('unmap');
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          `WebGPU staging Buffer 缺少异步映射方法: ${missing.join(' / ')}`,
+          {
+            details: { operation: 'readPixelsAsync', missing },
+            hint: '适配器必须把真实 GPUBuffer 的 mapAsync / getMappedRange / unmap 桥接到 WebGPUBuffer 句柄上',
+          },
+        );
+      }
+
+      const encoder = invokeReadPixelsNative(
+        'createCommandEncoder',
+        () => this.deviceLike.createCommandEncoder(),
+        '确认 WebGPU 设备状态 / 适配器实现，或由适配器转换为 EngineError',
+      );
+      if (encoder === null || encoder === undefined || typeof encoder !== 'object') {
+        throw new EngineError('INTERNAL', 'WebGPU createCommandEncoder 返回空句柄', {
+          details: { operation: 'readPixelsAsync', stage: 'createCommandEncoder' },
+          hint: 'WebGPU 设备 createCommandEncoder 必须返回有效编码器句柄',
+        });
+      }
+      const copyTextureToBuffer = encoder.copyTextureToBuffer;
+      if (typeof copyTextureToBuffer !== 'function') {
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          'WebGPU CommandEncoder 缺少 copyTextureToBuffer 方法，无法执行异步像素回读',
+          {
+            details: { operation: 'readPixelsAsync', missing: 'copyTextureToBuffer' },
+            hint: '适配器必须把真实 GPUCommandEncoder.copyTextureToBuffer 桥接到 WebGPU CommandEncoder 句柄',
+          },
+        );
+      }
+
+      // WebGPU 纹理坐标本身左上原点、返回行自上而下；不额外翻转 Y。
+      const source: WebGPUTexelCopyTextureInfo = {
+        texture,
+        mipLevel: 0,
+        origin: { x: region.x, y: region.y, z: 0 },
+      };
+      const destination: WebGPUTexelCopyBufferInfo = {
+        buffer: stagingBuffer,
+        offset: 0,
+        bytesPerRow,
+        rowsPerImage: region.height,
+      };
+      const copySize: WebGPUExtent3D = {
+        width: region.width,
+        height: region.height,
+        depthOrArrayLayers: 1,
+      };
+      invokeReadPixelsNative(
+        'copyTextureToBuffer',
+        () => copyTextureToBuffer.call(encoder, source, destination, copySize),
+        '确认目标纹理带 COPY_SRC 用途、staging Buffer 带 COPY_DST、bytesPerRow 为 256 的倍数；检查适配器 copyTextureToBuffer 实现',
+      );
+
+      const commandBuffer = invokeReadPixelsNative(
+        'CommandEncoder.finish',
+        () => encoder.finish(),
+        'WebGPU CommandEncoder.finish 不应抛错；确认设备未丢失与编码器状态',
+      );
+      if (
+        commandBuffer === null ||
+        commandBuffer === undefined ||
+        typeof commandBuffer !== 'object'
+      ) {
+        throw new EngineError('INTERNAL', 'WebGPU CommandEncoder.finish 返回空 CommandBuffer', {
+          details: { operation: 'readPixelsAsync', stage: 'CommandEncoder.finish' },
+          hint: 'WebGPU CommandEncoder.finish 必须返回有效 CommandBuffer 句柄',
+        });
+      }
+      invokeReadPixelsNative(
+        'Queue.submit',
+        () => {
+          this.deviceLike.queue.submit([commandBuffer]);
+        },
+        '确认 WebGPU 设备 / 队列状态，以及适配器 queue.submit 实现',
+      );
+
+      let mapPromise: Promise<void> | undefined;
+      try {
+        mapPromise = mapAsync.call(stagingBuffer, WebGPUMapMode.READ, 0, stagingSize);
+      } catch (error) {
+        if (error instanceof EngineError) throw error;
+        throw new EngineError('INTERNAL', 'WebGPU readPixelsAsync mapAsync 调用失败', {
+          cause: error,
+          details: { operation: 'readPixelsAsync', stage: 'mapAsync' },
+          hint: '确认 WebGPU 设备未丢失、staging buffer 使用 MAP_READ | COPY_DST 且范围合法；检查适配器 mapAsync 实现',
+        });
+      }
+      if (
+        mapPromise === null ||
+        mapPromise === undefined ||
+        typeof (mapPromise as { readonly then?: unknown }).then !== 'function'
+      ) {
+        throw new EngineError('INTERNAL', 'WebGPU mapAsync 未返回 Promise', {
+          details: { operation: 'readPixelsAsync', stage: 'mapAsync' },
+          hint: 'GPUBuffer.mapAsync 必须返回 Promise；检查适配器桥接实现',
+        });
+      }
+      try {
+        await mapPromise;
+      } catch (error) {
+        if (error instanceof EngineError) throw error;
+        throw new EngineError('INTERNAL', 'WebGPU readPixelsAsync mapAsync 失败', {
+          cause: error,
+          details: { operation: 'readPixelsAsync', stage: 'mapAsync' },
+          hint: '确认 WebGPU 设备未丢失、staging buffer 使用 MAP_READ | COPY_DST 且 map 范围合法；检查适配器 mapAsync 实现',
+        });
+      }
+      mapped = true;
+
+      const mappedBuffer = invokeReadPixelsNative(
+        'getMappedRange',
+        () => getMappedRange.call(stagingBuffer, 0, stagingSize),
+        '确认 mapAsync 已成功完成且 getMappedRange 范围与映射大小一致；检查适配器 getMappedRange 实现',
+      );
+      if (
+        mappedBuffer === null ||
+        mappedBuffer === undefined ||
+        typeof mappedBuffer !== 'object' ||
+        Object.prototype.toString.call(mappedBuffer) !== '[object ArrayBuffer]'
+      ) {
+        throw new EngineError('INTERNAL', 'WebGPU getMappedRange 未返回 ArrayBuffer', {
+          details: { operation: 'readPixelsAsync', stage: 'getMappedRange' },
+          hint: 'GPUBuffer.getMappedRange 必须返回 ArrayBuffer；检查适配器桥接实现',
+        });
+      }
+      const mappedByteLength: unknown = (mappedBuffer as { readonly byteLength?: unknown }).byteLength;
+      if (typeof mappedByteLength !== 'number' || mappedByteLength < stagingSize) {
+        throw new EngineError(
+          'INTERNAL',
+          `WebGPU getMappedRange 返回的 ArrayBuffer 长度 ${String(mappedByteLength)} 小于所需 ${stagingSize} 字节`,
+          {
+            details: {
+              operation: 'readPixelsAsync',
+              stage: 'getMappedRange',
+              requiredBytes: stagingSize,
+              actualBytes: typeof mappedByteLength === 'number' ? mappedByteLength : null,
+            },
+            hint: 'GPUBuffer.getMappedRange 返回范围必须覆盖 mapAsync 映射的整个 staging buffer',
+          },
+        );
+      }
+
+      const data = invokeReadPixelsNative(
+        'readMappedRange',
+        () => {
+          const mappedView = new Uint8Array(mappedBuffer, 0, stagingSize);
+          const output = new Uint8Array(rowBytes * region.height);
+          for (let row = 0; row < region.height; row += 1) {
+            const sourceOffset = row * bytesPerRow;
+            output.set(mappedView.subarray(sourceOffset, sourceOffset + rowBytes), row * rowBytes);
+          }
+          return output;
+        },
+        '确认 getMappedRange 返回的 ArrayBuffer 未 detached 且长度足够；检查适配器实现',
+      );
+      return { width: region.width, height: region.height, data };
+    } finally {
+      if (staging !== null) {
+        const stagingBuffer = staging;
+        if (mapped) {
+          try {
+            stagingBuffer.unmap?.();
+          } catch {
+            // 清理路径的 unmap 失败不覆盖读取结果 / 原始错误；destroy 仍会执行。
+          }
+        }
+        try {
+          stagingBuffer.destroy?.();
+        } catch {
+          // 清理路径的 destroy 失败不覆盖原始错误；映射已 unmap，缓冲区可由宿主回收。
+        }
+      }
+    }
   }
 
   // ── 内部：屏幕 provider / 尺寸 ───────────────────────

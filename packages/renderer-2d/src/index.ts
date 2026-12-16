@@ -4,6 +4,7 @@ export {
   computeSpriteQuad,
   SpriteBatch,
   spriteBatchShaderFromGenerated,
+  spriteBatchShaderFromWgsl,
 } from './sprite-batch';
 export type {
   Sprite,
@@ -11,5 +12,6 @@ export type {
   SpriteBatchShader,
   SpriteBatchStats,
   SpriteBatchTotals,
+  SpriteBatchWgslShaderOptions,
   SpriteUvRect,
 } from './sprite-batch';

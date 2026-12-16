@@ -42,23 +42,6 @@ function expectEngineError(action: () => unknown, code: EngineError['code']): En
   return engineError;
 }
 
-async function expectRejectedEngineError(
-  promise: Promise<unknown>,
-  code: EngineError['code'],
-): Promise<EngineError> {
-  let caught: unknown;
-  try {
-    await promise;
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toBeInstanceOf(EngineError);
-  const engineError = caught as EngineError;
-  expect(engineError.code).toBe(code);
-  expect(engineError.hint).toBeTruthy();
-  return engineError;
-}
-
 function setup(
   screenOptions: ConstructorParameters<typeof FakeWebGPUScreenProvider>[0] = {},
   deviceOptions: Omit<WebGPUDeviceOptions, 'screen'> = {},
@@ -546,15 +529,15 @@ describe('G4b-2a — 帧状态机（ADR-0017，fake WebGPU，证据等级 1）',
   });
 });
 
-describe('G4b-2a — readPixels / readPixelsAsync 占位（ADR-0020 / ADR-0025，fake WebGPU，证据等级 1）', () => {
-  test('同步 readPixels 一律 CAPABILITY_UNAVAILABLE，不改帧状态；hint 指向 readPixelsAsync / G4b-2b', () => {
+describe('G4b-2b — readPixels / readPixelsAsync（ADR-0020 / ADR-0025，fake WebGPU，证据等级 1）', () => {
+  test('同步 readPixels 一律 CAPABILITY_UNAVAILABLE，不改帧状态；hint 指向 readPixelsAsync / captureScreenshotAsync', () => {
     const { gpu, fake } = setup();
     const target = gpu.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
     const encoder = gpu.beginFrame();
     const error = expectEngineError(() => gpu.readPixels(target.id), 'CAPABILITY_UNAVAILABLE');
     expect(error.details?.operation).toBe('readPixels');
     expect(error.hint).toContain('readPixelsAsync');
-    expect(error.hint).toContain('G4b-2b');
+    expect(error.hint).toContain('captureScreenshotAsync');
 
     // 帧状态未改变：仍可正常 beginPass / endPass / submit / present。
     const pass = encoder.beginPass({ targets: [target.id], clearColor: [0, 0, 0, 1] });
@@ -565,15 +548,20 @@ describe('G4b-2a — readPixels / readPixelsAsync 占位（ADR-0020 / ADR-0025�
     expect(fake.queueCalls.filter((call) => call.kind === 'submit')).toHaveLength(1);
   });
 
-  test('readPixelsAsync 返回 rejected Promise(CAPABILITY_UNAVAILABLE)，hint 标注 G4b-2b', async () => {
-    const { gpu } = setup();
+  test('readPixelsAsync 返回 Promise 并执行真实异步回读（默认 fake 映射全 0），不改帧状态', async () => {
+    const { gpu, fake } = setup();
     const target = gpu.createRenderTarget({ width: 8, height: 8, colorFormat: 'RGBA8' });
     const promise = gpu.readPixelsAsync(target.id, { x: 0, y: 0, width: 1, height: 1 });
     expect(promise).toBeInstanceOf(Promise);
-    const error = await expectRejectedEngineError(promise, 'CAPABILITY_UNAVAILABLE');
-    expect(error.details?.operation).toBe('readPixelsAsync');
-    expect(error.hint).toContain('G4b-2b');
-    // 占位不改变帧状态：仍可正常开始 / 结束一帧。
+    const result = await promise;
+    expect(result.width).toBe(1);
+    expect(result.height).toBe(1);
+    expect(result.data).toEqual(new Uint8Array(4));
+    expect(fake.createdOf('buffer')).toHaveLength(1);
+    expect(fake.mapCalls).toHaveLength(1);
+    expect(fake.unmapCalls).toHaveLength(1);
+    expect(fake.destroyed.filter((record) => record.kind === 'buffer')).toHaveLength(1);
+    // 不改变帧状态：仍可正常开始 / 结束一帧。
     const encoder = gpu.beginFrame();
     gpu.abortFrame(encoder);
   });

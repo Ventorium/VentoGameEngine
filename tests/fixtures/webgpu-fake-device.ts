@@ -17,10 +17,19 @@
  * - 记录可观察调用：`created`（创建的资源 / 编码器 / 渲染通道句柄 + 描述符，句柄保留
  *   引用、普通对象深拷贝）、`queueCalls`（writeBuffer / writeTexture / submit）、
  *   `destroyed`（buffer / texture 的 destroy 调用）、`commandCalls`（CommandEncoder 创建 /
- *   beginRenderPass / finish）、`renderPassCalls` / `passCalls`（RenderPassEncoder 上的每次
- *   方法调用及参数快照）；纹理句柄的 `createView()` 会创建并记录 `texture-view` 句柄；
- * - 可配置失败：`failNext(kind, error)` 让下一次对应操作抛错、`failOn(kind, error)`
- *   让对应操作持续抛错；构造选项 `failures` 可直接配置持续失败；
+ *   beginRenderPass / copyTextureToBuffer / finish）、`copyTextureCalls`（纹理 → Buffer
+ *   拷贝快照）、`renderPassCalls` / `passCalls`（RenderPassEncoder 上的每次方法调用及参数
+ *   快照）、`mapCalls`（`buffer.mapAsync` 的 buffer / mode / offset / size）与 `unmapCalls`
+ *   （`buffer.unmap`）；纹理句柄的 `createView()` 会创建并记录 `texture-view` 句柄；
+ * - Buffer 映射（G4b-2b）：`mapAsync` 默认成功并记录调用，映射内容由构造选项 `mapData`
+ *   或 `setMapData(...)` / `setMapDataForBuffer(...)` 提供（`Uint8Array` 或按映射上下文
+ *   生成字节的函数；缺省全 0）；`getMappedRange(offset, size)` 返回对应字节的 ArrayBuffer
+ *   副本；`unmap()` 清除映射状态；可用构造选项 `bufferMap` / `bufferGetMappedRange` /
+ *   `bufferUnmap` / `copyTextureToBuffer` 设为 false 模拟适配器缺少边界方法；
+ * - 可配置失败：`failNext(kind, error)` 让下一次对应操作抛错（`buffer-map` 让 `mapAsync`
+ *   返回 rejected Promise；`copy-texture-to-buffer` / `buffer-mapped-range` / `buffer-unmap`
+ *   分别注入拷贝 / 读取映射 / 解除映射失败）、`failOn(kind, error)` 让对应操作持续抛错；
+ *   构造选项 `failures` 可直接配置持续失败；
  * - 创建方法只返回带品牌字段的不透明句柄 / 最小 stub 编码器，不校验描述符、不模拟 GPU
  *   资源状态；需要真实语义的测试应基于真实设备（证据等级 2+）。
  *
@@ -68,6 +77,8 @@ import {
   type WebGPUTextureDescriptor,
   type WebGPUTextureView,
   type WebGPUTextureViewDescriptor,
+  type WebGPUTexelCopyBufferInfo,
+  type WebGPUTexelCopyTextureInfo,
 } from '../../packages/graphics/src/webgpu';
 
 /**
@@ -96,7 +107,11 @@ export type FakeWebGPUFailureKind =
   | 'command-buffer'
   | 'render-pass'
   | 'render-pass-end'
-  | 'submit';
+  | 'submit'
+  | 'buffer-map'
+  | 'buffer-mapped-range'
+  | 'buffer-unmap'
+  | 'copy-texture-to-buffer';
 
 /** 一次资源创建记录（`created` 数组元素）。 */
 export interface FakeWebGPUCreatedRecord {
@@ -145,9 +160,13 @@ export type FakeWebGPUQueueCall =
   | FakeWebGPUWriteTextureCall
   | FakeWebGPUSubmitCall;
 
-/** `CommandEncoder` 创建 / beginRenderPass / finish 调用记录。 */
+/** `CommandEncoder` 创建 / beginRenderPass / copyTextureToBuffer / finish 调用记录。 */
 export interface FakeWebGPUCommandCall {
-  readonly kind: 'createCommandEncoder' | 'beginRenderPass' | 'finish';
+  readonly kind:
+    | 'createCommandEncoder'
+    | 'beginRenderPass'
+    | 'copyTextureToBuffer'
+    | 'finish';
   readonly encoder: WebGPUCommandEncoder;
   /** 传给 createCommandEncoder / beginRenderPass / finish 的描述符快照（缺省时省略）。 */
   readonly descriptor?: unknown;
@@ -155,7 +174,51 @@ export interface FakeWebGPUCommandCall {
   readonly pass?: WebGPURenderPassEncoder;
   /** finish 创建的 CommandBuffer。 */
   readonly commandBuffer?: WebGPUCommandBuffer;
+  /** copyTextureToBuffer 的源 / 目标 / 范围快照。 */
+  readonly source?: WebGPUTexelCopyTextureInfo;
+  readonly destination?: WebGPUTexelCopyBufferInfo;
+  readonly copySize?: WebGPUExtent3D;
 }
+
+/** 一次 `copyTextureToBuffer` 调用记录（G4b-2b 异步像素回读观察点）。 */
+export interface FakeWebGPUCopyTextureToBufferCall {
+  readonly encoder: WebGPUCommandEncoder;
+  readonly source: WebGPUTexelCopyTextureInfo;
+  readonly destination: WebGPUTexelCopyBufferInfo;
+  readonly copySize: WebGPUExtent3D;
+}
+
+/** 一次 `buffer.mapAsync` 调用记录。 */
+export interface FakeWebGPUBufferMapCall {
+  readonly kind: 'mapAsync';
+  readonly buffer: WebGPUBuffer;
+  readonly bufferId: number;
+  readonly mode: number;
+  readonly offset: number;
+  readonly size: number;
+}
+
+/** 一次 `buffer.unmap` 调用记录。 */
+export interface FakeWebGPUBufferUnmapCall {
+  readonly kind: 'unmap';
+  readonly buffer: WebGPUBuffer;
+  readonly bufferId: number;
+}
+
+/** 传给 `mapData` 数据源的上下文信息。 */
+export interface FakeWebGPUMapInfo {
+  readonly buffer: WebGPUBuffer;
+  readonly bufferId: number;
+  readonly descriptor: unknown;
+  readonly mode: number;
+  readonly offset: number;
+  readonly size: number;
+}
+
+/** 映射内容配置：静态字节或按映射调用动态生成。 */
+export type FakeWebGPUMapDataSource =
+  | Uint8Array
+  | ((info: FakeWebGPUMapInfo) => Uint8Array);
 
 export type FakeWebGPURenderPassMethod =
   | 'setPipeline'
@@ -201,11 +264,29 @@ export interface FakeWebGPUDeviceOptions {
   readonly computePipelineAsync?: boolean;
   /** 持续失败的操作品类（键为操作品类，值为抛出值；缺省为 `Error`）。 */
   readonly failures?: Partial<Record<FakeWebGPUFailureKind, unknown>>;
+  /** `mapAsync` 成功时的映射数据；缺省返回全 0 字节（长度 = 请求映射大小）。 */
+  readonly mapData?: FakeWebGPUMapDataSource;
+  /** 是否在 fake Buffer 上提供 `mapAsync`；缺省 true。 */
+  readonly bufferMap?: boolean;
+  /** 是否在 fake Buffer 上提供 `getMappedRange`；缺省 true。 */
+  readonly bufferGetMappedRange?: boolean;
+  /** 是否在 fake Buffer 上提供 `unmap`；缺省 true。 */
+  readonly bufferUnmap?: boolean;
+  /** 是否在 fake CommandEncoder 上提供 `copyTextureToBuffer`；缺省 true。 */
+  readonly copyTextureToBuffer?: boolean;
 }
 
 function makeHandle<Kind extends WebGPUObjectKind>(kind: Kind): WebGPUHandle<Kind> {
   const handle: WebGPUHandle<Kind> = { __webgpuObjectKind: kind };
   return Object.freeze(handle);
+}
+
+interface FakeBufferRuntimeState {
+  readonly id: number;
+  readonly descriptor: unknown;
+  mapped: boolean;
+  mappedBytes: Uint8Array | null;
+  mappedSize: number;
 }
 
 function makeComputePassEncoder(): WebGPUComputePassEncoder {
@@ -273,6 +354,12 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
   readonly commandCalls: FakeWebGPUCommandCall[] = [];
   /** RenderPassEncoder 方法调用记录（按调用顺序）。 */
   readonly renderPassCalls: FakeWebGPURenderPassCall[] = [];
+  /** `buffer.mapAsync` 调用记录（G4b-2b 异步回读观察点）。 */
+  readonly mapCalls: FakeWebGPUBufferMapCall[] = [];
+  /** `buffer.unmap` 调用记录。 */
+  readonly unmapCalls: FakeWebGPUBufferUnmapCall[] = [];
+  /** `CommandEncoder.copyTextureToBuffer` 调用记录。 */
+  readonly copyTextureCalls: FakeWebGPUCopyTextureToBufferCall[] = [];
   /** `renderPassCalls` 的别名（便于测试按统一命名读取）。 */
   get passCalls(): readonly FakeWebGPURenderPassCall[] {
     return this.renderPassCalls;
@@ -293,8 +380,19 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
   private readonly nextFailures = new Map<FakeWebGPUFailureKind, unknown[]>();
   private readonly persistentFailures = new Map<FakeWebGPUFailureKind, unknown>();
   private readonly endedPasses = new WeakSet<WebGPURenderPassEncoder>();
+  private readonly perBufferMapData = new Map<WebGPUBuffer, FakeWebGPUMapDataSource>();
+  private mapDataSource: FakeWebGPUMapDataSource | undefined;
+  private readonly enableBufferMap: boolean;
+  private readonly enableBufferGetMappedRange: boolean;
+  private readonly enableBufferUnmap: boolean;
+  private readonly enableCopyTextureToBuffer: boolean;
 
   constructor(options: FakeWebGPUDeviceOptions = {}) {
+    this.mapDataSource = options.mapData;
+    this.enableBufferMap = options.bufferMap ?? true;
+    this.enableBufferGetMappedRange = options.bufferGetMappedRange ?? true;
+    this.enableBufferUnmap = options.bufferUnmap ?? true;
+    this.enableCopyTextureToBuffer = options.copyTextureToBuffer ?? true;
     const features = options.features;
     if (features === undefined) {
       this.features = Object.freeze([] as const);
@@ -387,6 +485,23 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
     this.persistentFailures.clear();
   }
 
+  /** 设置所有（未单独覆盖的）Buffer 的映射数据；传 `undefined` 恢复默认全 0。 */
+  setMapData(source: FakeWebGPUMapDataSource | undefined): void {
+    this.mapDataSource = source;
+  }
+
+  /** 为指定 Buffer 设置映射数据覆盖（传 `undefined` 移除覆盖）。 */
+  setMapDataForBuffer(
+    buffer: WebGPUBuffer,
+    source: FakeWebGPUMapDataSource | undefined,
+  ): void {
+    if (source === undefined) {
+      this.perBufferMapData.delete(buffer);
+    } else {
+      this.perBufferMapData.set(buffer, source);
+    }
+  }
+
   /** 返回指定种类的全部创建记录。 */
   createdOf(kind: WebGPUObjectKind): readonly FakeWebGPUCreatedRecord[] {
     return this.created.filter((record) => record.kind === kind);
@@ -406,18 +521,108 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
   createBuffer(descriptor: Partial<WebGPUBufferDescriptor> = {}): WebGPUBuffer {
     this.maybeFail('buffer');
     const id = this.allocateId();
-    const handle: WebGPUBuffer = {
+    const descriptorSnapshot = cloneRecordedValue(descriptor);
+    const state: FakeBufferRuntimeState = {
+      id,
+      descriptor: descriptorSnapshot,
+      mapped: false,
+      mappedBytes: null,
+      mappedSize: 0,
+    };
+    let handle!: WebGPUBuffer;
+    const destroy = (): void => {
+      this.maybeFail('buffer-destroy');
+      state.mapped = false;
+      state.mappedBytes = null;
+      state.mappedSize = 0;
+      this.destroyed.push({ id, kind: 'buffer', handle });
+    };
+    const mapAsync = async (
+      mode: number,
+      offset = 0,
+      requestedSize?: number,
+    ): Promise<void> => {
+      this.maybeFail('buffer-map');
+      const rawDescriptor = descriptorSnapshot as { readonly size?: unknown } | null;
+      const bufferSize =
+        rawDescriptor !== null &&
+        typeof rawDescriptor === 'object' &&
+        typeof rawDescriptor.size === 'number'
+          ? rawDescriptor.size
+          : 0;
+      const size = requestedSize ?? Math.max(0, bufferSize - offset);
+      this.mapCalls.push({
+        kind: 'mapAsync',
+        buffer: handle,
+        bufferId: id,
+        mode,
+        offset,
+        size,
+      });
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw new Error(`fake WebGPU mapAsync invalid size: ${String(size)}`);
+      }
+      const source = this.perBufferMapData.get(handle) ?? this.mapDataSource;
+      let provided: Uint8Array;
+      if (source === undefined) {
+        provided = new Uint8Array(size);
+      } else if (typeof source === 'function') {
+        provided = source({
+          buffer: handle,
+          bufferId: id,
+          descriptor: descriptorSnapshot,
+          mode,
+          offset,
+          size,
+        });
+      } else {
+        provided = source;
+      }
+      if (!(provided instanceof Uint8Array)) {
+        throw new Error('fake WebGPU mapData 必须返回 Uint8Array');
+      }
+      const bytes = new Uint8Array(size);
+      bytes.set(provided.subarray(0, Math.min(provided.length, size)));
+      // 等一次微任务再标记 mapped，模拟真实 mapAsync 异步完成；并发映射各自独立。
+      await Promise.resolve();
+      state.mapped = true;
+      state.mappedBytes = bytes;
+      state.mappedSize = size;
+    };
+    const getMappedRange = (offset = 0, requestedSize?: number): ArrayBuffer => {
+      this.maybeFail('buffer-mapped-range');
+      if (!state.mapped || state.mappedBytes === null) {
+        throw new Error('fake WebGPUBuffer.getMappedRange 调用时 buffer 未处于 mapped 状态（先 await mapAsync）');
+      }
+      const size = requestedSize ?? Math.max(0, state.mappedSize - offset);
+      if (offset < 0 || size < 0 || offset + size > state.mappedSize) {
+        throw new Error(
+          `fake getMappedRange 越界：offset=${offset}, size=${size}, mappedSize=${state.mappedSize}`,
+        );
+      }
+      const copy = new Uint8Array(size);
+      copy.set(state.mappedBytes.subarray(offset, offset + size));
+      return copy.buffer;
+    };
+    const unmap = (): void => {
+      this.maybeFail('buffer-unmap');
+      this.unmapCalls.push({ kind: 'unmap', buffer: handle, bufferId: id });
+      state.mapped = false;
+      state.mappedBytes = null;
+      state.mappedSize = 0;
+    };
+    handle = {
       __webgpuObjectKind: 'buffer',
-      destroy: (): void => {
-        this.maybeFail('buffer-destroy');
-        this.destroyed.push({ id, kind: 'buffer', handle });
-      },
+      destroy,
+      ...(this.enableBufferMap ? { mapAsync } : {}),
+      ...(this.enableBufferGetMappedRange ? { getMappedRange } : {}),
+      ...(this.enableBufferUnmap ? { unmap } : {}),
     };
     Object.freeze(handle);
     this.created.push({
       id,
       kind: 'buffer',
-      descriptor: cloneRecordedValue(descriptor),
+      descriptor: descriptorSnapshot,
       handle,
     });
     return handle;
@@ -545,7 +750,30 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
     const descriptorSnapshot =
       descriptor === undefined ? undefined : cloneRecordedValue(descriptor);
     let encoder!: WebGPUCommandEncoder;
-    encoder = {
+    const copyTextureToBuffer = (
+      source: WebGPUTexelCopyTextureInfo,
+      destination: WebGPUTexelCopyBufferInfo,
+      copySize: WebGPUExtent3D,
+    ): void => {
+      this.maybeFail('copy-texture-to-buffer');
+      const sourceSnapshot = cloneRecordedValue(source) as WebGPUTexelCopyTextureInfo;
+      const destinationSnapshot = cloneRecordedValue(destination) as WebGPUTexelCopyBufferInfo;
+      const copySizeSnapshot = cloneRecordedValue(copySize) as WebGPUExtent3D;
+      this.copyTextureCalls.push({
+        encoder,
+        source: sourceSnapshot,
+        destination: destinationSnapshot,
+        copySize: copySizeSnapshot,
+      });
+      this.commandCalls.push({
+        kind: 'copyTextureToBuffer',
+        encoder,
+        source: sourceSnapshot,
+        destination: destinationSnapshot,
+        copySize: copySizeSnapshot,
+      });
+    };
+    const baseEncoder: WebGPUCommandEncoder = {
       __webgpuObjectKind: 'command-encoder',
       beginRenderPass: (passDescriptor: WebGPURenderPassDescriptorInput): WebGPURenderPassEncoder =>
         this.beginFakeRenderPass(encoder, passDescriptor),
@@ -553,6 +781,9 @@ export class FakeWebGPUDevice implements WebGPUDeviceLike {
       finish: (finishDescriptor?: unknown): WebGPUCommandBuffer =>
         this.finishFakeCommandBuffer(encoder, finishDescriptor),
     };
+    encoder = this.enableCopyTextureToBuffer
+      ? { ...baseEncoder, copyTextureToBuffer }
+      : baseEncoder;
     Object.freeze(encoder);
     this.created.push({
       id,

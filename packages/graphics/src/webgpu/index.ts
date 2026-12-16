@@ -1,10 +1,12 @@
 /**
- * WebGPU 边界层（G4a + G4b-1 + G4b-2a，ADR-0024）：DOM-free 结构化设备边界、数值常量、
- * 格式 / 枚举映射、Capability / Limits 探测与求交，资源 / 着色器 / 管线 / BindGroup 层
+ * WebGPU 边界层（G4a + G4b-1 + G4b-2a + G4b-2b，ADR-0024 / ADR-0025）：DOM-free 结构化设备边界、
+ * 数值常量、格式 / 枚举映射、Capability / Limits 探测与求交，资源 / 着色器 / 管线 / BindGroup 层
  * （`WebGPUResources`），以及 L0 `GraphicsDevice` 实现（`WebGPUDevice`：RenderTarget /
- * 屏幕目标、帧状态机、RenderPassEncoder / draw、BindGroup 绘制时解析）。
+ * 屏幕目标、帧状态机、RenderPassEncoder / draw、BindGroup 绘制时解析、异步像素回读
+ * `readPixelsAsync`）。
  *
- * 异步像素回读（G4b-2b）、mipmap 生成、MSAA resolve、MRT 与真实浏览器 / 真机验证不在本切片。
+ * 本切片仍不包括：mipmap 生成、MSAA resolve / readback、MRT、device lost 事件与真实浏览器 /
+ * 真机 WebGPU 验证（等级 2+）。
  */
 
 export * from './context';

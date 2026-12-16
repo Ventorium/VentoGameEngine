@@ -47,3 +47,14 @@ export const WebGPUShaderStage = Object.freeze({
   FRAGMENT: 0x2,
   COMPUTE: 0x4,
 } as const);
+
+/**
+ * WebGPU Buffer 映射模式（与 `GPUMapMode` 数值一致）。
+ *
+ * 规范核验（2026-12-16，WebGPU 规范 `GPUMapMode` 常量表）：READ=0x0001、WRITE=0x0002。
+ * `mapAsync(WebGPUMapMode.READ, ...)` 用于 `copyTextureToBuffer` 后 CPU 读回 staging buffer。
+ */
+export const WebGPUMapMode = Object.freeze({
+  READ: 0x0001,
+  WRITE: 0x0002,
+} as const);

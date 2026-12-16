@@ -2,7 +2,9 @@
  * SpriteBatch：2D 精灵批处理（ADR-0022 §2–§3，后端无关）。
  *
  * 职责：
- * - 接收生成物着色器（`SpriteBatchShader`：vertex / fragment GLSL ES 3.00 + naga binding meta）；
+ * - 接收着色器（`SpriteBatchShader`：vertex / fragment 代码 + 逐阶段 binding meta + 语言）：
+ *   WebGL2 使用构建期生成的 GLSL ES 3.00 变体，WebGPU 使用 WGSL 源码（同一份源码按
+ *   `vertexEntryPoint` / `fragmentEntryPoint` 创建两个 stage 句柄）；
  * - 创建并显式拥有 UBO（64 字节 viewProjection）、vertex buffer（`maxSpritesPerDraw * 4 * 32` 字节）、
  *   index buffer（`maxSpritesPerDraw * 6` 个 uint32 索引）、sampler、BindGroupLayout、
  *   两个 stage shader 与 pipeline；
@@ -34,6 +36,7 @@ import {
   type SamplerHandle,
   type ShaderBindingMeta,
   type ShaderHandle,
+  type ShaderLanguage,
   type TextureHandle,
 } from '@ventogame/graphics';
 
@@ -49,7 +52,9 @@ const UNIFORM_BUFFER_BYTES = 64;
 const DEFAULT_MAX_SPRITES_PER_DRAW = 1024;
 
 const SHADER_HINT =
-  '传入 spriteBatchShaderFromGenerated(meta, files) 的结果：含 vertexCode / fragmentCode、vertexBindings / fragmentBindings（naga meta）';
+  '传入 spriteBatchShaderFromGenerated(meta, files) 或 spriteBatchShaderFromWgsl(code, options) 的结果：含 vertexCode / fragmentCode、vertexBindings / fragmentBindings';
+const WGSL_SHADER_HINT =
+  '传入 assets/shaders/sprite-batch.wgsl 的 WGSL 文本与逐阶段 binding meta；不要在 renderer 中手写 GLSL 或运行时转译';
 const MAX_SPRITES_HINT =
   'maxSpritesPerDraw 必须是正安全整数，且顶点 / 索引缓冲不超过设备 maxBufferSize';
 const SPRITE_HINT =
@@ -91,8 +96,15 @@ export interface Sprite {
 }
 
 /**
- * 构建期生成的 sprite-batch 着色器变体（纯数据，可序列化）：
- * GLSL ES 3.00 源码 + naga 拆出的逐阶段 binding meta + 入口点。
+ * sprite-batch 着色器变体（纯数据，可序列化）：
+ * 逐阶段源码 + 逐阶段 binding meta + 入口点 + 着色器语言。
+ *
+ * `language` 由同一 `SpriteBatch` 的 vertex / fragment 两个 stage 共用，缺省为
+ * `'glsl-es-300'`（保持既有 WebGL2 行为）。GLSL ES 3.00 是构建期由 naga 从 WGSL
+ * 生成的产物；WebGPU 路径传 `'wgsl'`，此时 `vertexCode` / `fragmentCode` 直接是
+ * WGSL 源码（同一份模块源码可同时用于两个 stage），阶段入口由
+ * `vertexEntryPoint` / `fragmentEntryPoint` 指定。渲染器不按后端名分支，只把
+ * `language` 原样传给设备（语言是否被当前设备支持由设备按 `caps.shaderLanguage` 判定）。
  */
 export interface SpriteBatchShader {
   readonly vertexCode: string;
@@ -100,6 +112,20 @@ export interface SpriteBatchShader {
   readonly vertexBindings: ShaderBindingMeta;
   readonly fragmentBindings: ShaderBindingMeta;
   readonly vertexEntryPoint?: string;
+  readonly fragmentEntryPoint?: string;
+  /** 同一 batch 的 vertex / fragment 共用语言；缺省 `'glsl-es-300'`。 */
+  readonly language?: ShaderLanguage;
+}
+
+/** `spriteBatchShaderFromWgsl` 的选项。 */
+export interface SpriteBatchWgslShaderOptions {
+  /** vertex 阶段 binding meta（与 WGSL `@group` / `@binding` 对齐，纯数据）。 */
+  readonly vertexBindings: ShaderBindingMeta;
+  /** fragment 阶段 binding meta（与 WGSL `@group` / `@binding` 对齐，纯数据）。 */
+  readonly fragmentBindings: ShaderBindingMeta;
+  /** vertex 入口点；缺省 `'vs_main'`（与 `assets/shaders/sprite-batch.wgsl` 一致）。 */
+  readonly vertexEntryPoint?: string;
+  /** fragment 入口点；缺省 `'fs_main'`（与 `assets/shaders/sprite-batch.wgsl` 一致）。 */
   readonly fragmentEntryPoint?: string;
 }
 
@@ -224,6 +250,7 @@ function validateShader(shader: unknown): SpriteBatchShader {
   );
   const rawVertexEntry = shader['vertexEntryPoint'];
   const rawFragmentEntry = shader['fragmentEntryPoint'];
+  const rawLanguage = shader['language'];
   if (rawVertexEntry !== undefined && (typeof rawVertexEntry !== 'string' || rawVertexEntry.trim().length === 0)) {
     invalidArgument('shader.vertexEntryPoint 必须是非空字符串', SHADER_HINT);
   }
@@ -240,6 +267,7 @@ function validateShader(shader: unknown): SpriteBatchShader {
     fragmentBindings,
     ...(rawVertexEntry === undefined ? {} : { vertexEntryPoint: rawVertexEntry as string }),
     ...(rawFragmentEntry === undefined ? {} : { fragmentEntryPoint: rawFragmentEntry as string }),
+    ...(rawLanguage === undefined ? {} : { language: rawLanguage as ShaderLanguage }),
   };
 }
 
@@ -415,12 +443,70 @@ export function spriteBatchShaderFromGenerated(
   };
 
   return {
+    language: 'glsl-es-300',
     vertexCode: readCode(vertexStage, 'vertex'),
     fragmentCode: readCode(fragmentStage, 'fragment'),
     vertexBindings: vertexStage.bindings,
     fragmentBindings: fragmentStage.bindings,
     vertexEntryPoint: vertexStage.entryPoint,
     fragmentEntryPoint: fragmentStage.entryPoint,
+  };
+}
+
+/**
+ * 从 WGSL 源码构造 `SpriteBatchShader`（纯辅助，不读文件系统、不嵌入 WGSL 字面量、
+ * 不做运行时转译）：
+ *
+ * - `language: 'wgsl'`，`vertexCode` / `fragmentCode` 都直接引用传入的同一份 `code`
+ *   （WebGPU 同一 WGSL 模块按阶段各建一个 shader 句柄，由入口点区分 stage，ADR-0016）；
+ * - 入口点缺省 `'vs_main'` / `'fs_main'`（与 `assets/shaders/sprite-batch.wgsl` 一致），
+ *   可用 `vertexEntryPoint` / `fragmentEntryPoint` 覆盖；
+ * - `vertexBindings` / `fragmentBindings` 原样保留（不修改输入）。
+ *
+ * `code` 为空 / 非字符串、入口点不是非空字符串或 bindings 结构非法时抛
+ * `EngineError('INVALID_ARGUMENT')` 并带 hint。
+ */
+export function spriteBatchShaderFromWgsl(
+  code: string,
+  options: SpriteBatchWgslShaderOptions,
+): SpriteBatchShader {
+  const wgslCode = assertNonEmptyString(code, 'code', WGSL_SHADER_HINT);
+  if (!isRecord(options)) {
+    invalidArgument(
+      'spriteBatchShaderFromWgsl 的 options 必须是对象',
+      '传入 { vertexBindings, fragmentBindings, vertexEntryPoint?, fragmentEntryPoint? }',
+    );
+  }
+  const rawOptions = options as unknown as Readonly<Record<string, unknown>>;
+  const vertexBindings = assertBindingsShape(
+    rawOptions['vertexBindings'],
+    'options.vertexBindings',
+    WGSL_SHADER_HINT,
+  );
+  const fragmentBindings = assertBindingsShape(
+    rawOptions['fragmentBindings'],
+    'options.fragmentBindings',
+    WGSL_SHADER_HINT,
+  );
+  const rawVertexEntry = rawOptions['vertexEntryPoint'];
+  const rawFragmentEntry = rawOptions['fragmentEntryPoint'];
+  const vertexEntryPoint =
+    rawVertexEntry === undefined
+      ? 'vs_main'
+      : assertNonEmptyString(rawVertexEntry, 'options.vertexEntryPoint', WGSL_SHADER_HINT);
+  const fragmentEntryPoint =
+    rawFragmentEntry === undefined
+      ? 'fs_main'
+      : assertNonEmptyString(rawFragmentEntry, 'options.fragmentEntryPoint', WGSL_SHADER_HINT);
+
+  return {
+    language: 'wgsl',
+    vertexCode: wgslCode,
+    fragmentCode: wgslCode,
+    vertexBindings,
+    fragmentBindings,
+    vertexEntryPoint,
+    fragmentEntryPoint,
   };
 }
 
@@ -457,6 +543,7 @@ export class SpriteBatch {
     }
     const raw = options as unknown as Readonly<Record<string, unknown>>;
     const shader = validateShader(raw['shader']);
+    const shaderLanguage: ShaderLanguage = shader.language ?? 'glsl-es-300';
 
     const rawLabel = raw['label'];
     if (rawLabel !== undefined && typeof rawLabel !== 'string') {
@@ -537,7 +624,7 @@ export class SpriteBatch {
       this.vertexShader = track(
         device.createShader({
           label: `${label}:vertex`,
-          language: 'glsl-es-300',
+          language: shaderLanguage,
           stage: 'vertex',
           code: shader.vertexCode,
           ...(shader.vertexEntryPoint === undefined ? {} : { entryPoint: shader.vertexEntryPoint }),
@@ -547,7 +634,7 @@ export class SpriteBatch {
       this.fragmentShader = track(
         device.createShader({
           label: `${label}:fragment`,
-          language: 'glsl-es-300',
+          language: shaderLanguage,
           stage: 'fragment',
           code: shader.fragmentCode,
           ...(shader.fragmentEntryPoint === undefined ? {} : { entryPoint: shader.fragmentEntryPoint }),

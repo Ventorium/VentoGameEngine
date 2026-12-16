@@ -46,11 +46,22 @@ export interface WebGPUHandle<Kind extends WebGPUObjectKind> {
 }
 
 /**
- * Buffer 句柄。真实 WebGPU 对象提供 `destroy()`；适配器可选择保留/桥接该方法。
- * 资源层 `destroy(handle)` 会调用它（若存在）以显式释放底层显存（AGENTS 红线 5）。
+ * Buffer 句柄。真实 WebGPU 对象提供 `destroy()`、`mapAsync()`、`getMappedRange()` 与
+ * `unmap()`；适配器可选择保留/桥接这些方法。
+ *
+ * - 资源层 `destroy(handle)` 会调用 `destroy()`（若存在）以显式释放底层显存（AGENTS 红线 5）；
+ * - 异步像素回读（G4b-2b，ADR-0025）对 staging Buffer 使用
+ *   `mapAsync(WebGPUMapMode.READ, ...)` → `getMappedRange(...)` → `unmap()`，并在结束 /
+ *   失败路径调用 `destroy()`；方法缺失时设备报 `CAPABILITY_UNAVAILABLE`。
  */
 export type WebGPUBuffer = WebGPUHandle<'buffer'> & {
   destroy?(): void;
+  /** 映射一段 Buffer 到 CPU 可访问内存（WebGPU `GPUBuffer.mapAsync` 语义）。 */
+  mapAsync?(mode: number, offset?: number, size?: number): Promise<void>;
+  /** 返回已映射范围的 ArrayBuffer（WebGPU `GPUBuffer.getMappedRange` 语义）。 */
+  getMappedRange?(offset?: number, size?: number): ArrayBuffer;
+  /** 解除映射（WebGPU `GPUBuffer.unmap` 语义）。 */
+  unmap?(): void;
 };
 
 /** Texture 视图句柄（`GPUTextureView` 对应）。 */
@@ -146,6 +157,41 @@ export interface WebGPUExtent3DDict {
 }
 
 export type WebGPUExtent3D = WebGPUExtent3DDict | readonly [number, number] | readonly [number, number, number];
+
+/**
+ * 三维原点（WebGPU `GPUOrigin3D` 的字典形态，DOM-free）。
+ *
+ * 真实 WebGPU 接受 `{ x, y, z }` 对象；`copyTextureToBuffer` 的纹理 origin 使用左上原点，
+ * x/y 为拷贝区域左上角像素坐标（WebGPU 纹理坐标原点本身就是左上，不需要额外翻转）。
+ */
+export interface WebGPUOrigin3D {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+/**
+ * `copyTextureToBuffer` / `copyBufferToTexture` 的纹理侧信息
+ * （WebGPU `GPUTexelCopyTextureInfo` 的最小 DOM-free 子集）。
+ */
+export interface WebGPUTexelCopyTextureInfo {
+  readonly texture: WebGPUTexture;
+  readonly mipLevel?: number;
+  readonly origin?: WebGPUOrigin3D;
+  readonly aspect?: 'all' | 'stencil-only' | 'depth-only';
+}
+
+/** Buffer 侧的拷贝布局（WebGPU `GPUTexelCopyBufferLayout` 的最小 DOM-free 子集）。 */
+export interface WebGPUTexelCopyBufferLayout {
+  readonly offset?: number;
+  readonly bytesPerRow?: number;
+  readonly rowsPerImage?: number;
+}
+
+/** `copyTextureToBuffer` / `copyBufferToTexture` 的 Buffer 侧信息（`GPUTexelCopyBufferInfo`）。 */
+export interface WebGPUTexelCopyBufferInfo extends WebGPUTexelCopyBufferLayout {
+  readonly buffer: WebGPUBuffer;
+}
 
 // ── 资源描述符（WebGPU 同名结构的最小 DOM-free 子集） ──────────────────────
 
@@ -562,10 +608,33 @@ export interface WebGPUComputePassEncoderLike {
   end(): void;
 }
 
-/** CommandEncoder 边界（G4b-2 扩展 RenderPass 描述符；拷贝 / 查询等命令后续扩展）。 */
+/** CommandEncoder 边界（G4b-2 扩展 RenderPass 描述符；G4b-2b 扩展纹理 ↔ Buffer 拷贝）。 */
 export interface WebGPUCommandEncoderLike {
   beginRenderPass(descriptor: WebGPURenderPassDescriptorInput): WebGPURenderPassEncoder;
   beginComputePass?(descriptor?: unknown): WebGPUComputePassEncoder;
+  /**
+   * 纹理 → Buffer 拷贝（WebGPU `GPUCommandEncoder.copyTextureToBuffer` 语义）。
+   *
+   * 异步像素回读使用该命令把目标颜色纹理区域拷贝到 staging Buffer；方法缺失时设备报
+   * `CAPABILITY_UNAVAILABLE`（适配器必须桥接真实编码器方法）。
+   */
+  copyTextureToBuffer?(
+    source: WebGPUTexelCopyTextureInfo,
+    destination: WebGPUTexelCopyBufferInfo,
+    copySize: WebGPUExtent3D,
+  ): void;
+  /** Buffer → 纹理拷贝（可选；非 G4b-2b 必需，留给上传 / mipmap 等后续切片）。 */
+  copyBufferToTexture?(
+    source: WebGPUTexelCopyBufferInfo,
+    destination: WebGPUTexelCopyTextureInfo,
+    copySize: WebGPUExtent3D,
+  ): void;
+  /** 用常量值填充 Buffer 区间（可选；WebGPU `GPUCommandEncoder.clearBuffer` 子集）。 */
+  clearBuffer?(
+    buffer: WebGPUBuffer,
+    offset?: number,
+    size?: number,
+  ): void;
   finish(descriptor?: unknown): WebGPUCommandBuffer;
 }
 

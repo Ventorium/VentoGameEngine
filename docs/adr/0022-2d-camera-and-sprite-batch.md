@@ -93,3 +93,4 @@ P1 要求最小可运行 2D Runtime（Sprite + Sprite Batch + 正交 Camera + �
 ## 实现状态
 
 - 2026-12-16：契约定稿，随 `packages/renderer-2d`、`assets/shaders/sprite-batch.wgsl`、`tools/build-engine-shaders.ts` 落地；Null / fake GL 测试覆盖（见 `tests/renderer-2d*.test.ts` 与 `examples/sprite-batch-null`）；真实浏览器像素与 WebGPU 一致性待后续切片。
+- 2026-12-16：`SpriteBatchShader` 新增可选 `language?: ShaderLanguage`（缺省 `'glsl-es-300'`，既有行为不变）；`spriteBatchShaderFromGenerated` 明确返回 `language: 'glsl-es-300'`；新增 `spriteBatchShaderFromWgsl(code, { vertexBindings, fragmentBindings, vertexEntryPoint?, fragmentEntryPoint? })`（默认入口点 `vs_main`/`fs_main`，同一 WGSL 源用于 vertex/fragment 两个 stage；空/非法参数 `INVALID_ARGUMENT` 带 hint）；`SpriteBatch` 构造解析 `shader.language ?? 'glsl-es-300'` 并原样传给两次 `device.createShader`，不做后端分支/能力探测（WGSL 入口点与语言可用性由设备校验）；`tests/renderer-2d-sprite-batch-wgsl.test.ts` 10 项（等级 1，记录型 Null 设备）；真实 WebGPU Demo 集成与 UV 约定统一仍待后续切片（`tools/spikes/webgpu-feasibility` 已实测 WGSL 源在真实 WebGPU 下编译/绘制可行）。
