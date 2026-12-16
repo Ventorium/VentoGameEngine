@@ -5,6 +5,8 @@
  * `load` / `format` / `fixRefs` 必须按同一套规则发现文件。
  */
 
+import { ADS_SCHEMA_ID, SERVICES_ADS_PATH } from '../ads/config';
+
 /** 项目清单路径。 */
 export const PROJECT_MANIFEST_PATH = 'vento.project.json';
 
@@ -53,15 +55,25 @@ export const SUMMARY_FILE_GROUPS: readonly { readonly key: string; readonly dire
   { key: 'tests', directory: 'tests' },
 ];
 
-export type ProjectFileKind = 'project' | 'uids' | 'scene' | 'resource' | 'env' | 'bundle' | 'service';
+export type ProjectFileKind = 'project' | 'uids' | 'scene' | 'resource' | 'env' | 'bundle' | 'ads' | 'service';
 
 export interface ProjectFileClassification {
   readonly kind: ProjectFileKind;
-  /** 对应的 `specs/` Schema id；`services/*.json` 目前**没有 Schema**（已知缺口，见报告）。 */
+  /**
+   * 对应的 `specs/` Schema id。
+   *
+   * `services/ads.json` 已接入 `ads.schema.json`（P4）；其余 `services/*.json`
+   * （update / account / compliance / gameplay 等）目前**没有 Schema**（商业化配置后置，ADR-0013），
+   * 返回 kind `'service'` 且 `schemaId` 为 `undefined`。
+   */
   readonly schemaId: string | undefined;
 }
 
-/** kind → Schema id（`service` 目前无 Schema）。 */
+/**
+ * kind → Schema id。
+ *
+ * `service` 目前为 `undefined`：只有 `services/ads.json` 有 Schema，而它按路径单独归类为 `ads`。
+ */
 export const SCHEMA_ID_BY_KIND: Readonly<Record<ProjectFileKind, string | undefined>> = {
   project: 'project.schema.json',
   uids: 'uids.schema.json',
@@ -69,6 +81,7 @@ export const SCHEMA_ID_BY_KIND: Readonly<Record<ProjectFileKind, string | undefi
   resource: 'resource.schema.json',
   env: 'env.schema.json',
   bundle: 'bundle.schema.json',
+  ads: ADS_SCHEMA_ID,
   service: undefined,
 };
 
@@ -101,6 +114,9 @@ export function classifyProjectFile(path: string): ProjectFileClassification | u
   }
   if (path.startsWith('bundles/') && path.endsWith('.bundle.json')) {
     return { kind: 'bundle', schemaId: SCHEMA_ID_BY_KIND.bundle };
+  }
+  if (path === SERVICES_ADS_PATH) {
+    return { kind: 'ads', schemaId: SCHEMA_ID_BY_KIND.ads };
   }
   if (path.startsWith('services/') && path.endsWith('.json')) {
     return { kind: 'service', schemaId: SCHEMA_ID_BY_KIND.service };

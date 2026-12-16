@@ -6,7 +6,7 @@
 
 ## 0. 当前实施阶段：只落接口，不落实现
 
-> **商业化/渠道服务（account / ads / commerce / update / compliance / social / analytics / gameplay-state）在 P0–P3 只交付 TypeScript 接口 + Capability 类型 + 统一错误码，不实现任何渠道适配器。**
+> **商业化/渠道服务（account / ads / commerce / update / compliance / social / analytics / gameplay-state）在 P0–P3 只交付 TypeScript 接口 + Capability 类型 + 统一错误码，不实现任何渠道适配器；P4（2026-12-16，ADR-0033）已落地 ads 数据 Schema（`services/ads.json`）、共享契约测试包 `@ventogame/channel-contract`、Mock 渠道、首个真实渠道适配器 `@ventogame/channel-wechat`（注入式 SDK 边界、fake SDK 等级 1、真机未验证）、Engine 幂等 AdState/`gameplayStart/Stop` 上报点/输入屏蔽/静音钩子与核心 `RewardGuard` 奖励风控。**
 > 实现推迟到 P4（第一个真实渠道）与 P5（按项目声明的 `targets` 逐个实现）。见 [ADR-0013](../adr/0013-commercialization-interface-only.md)。
 > **范围决议（ADR-0028 §3）**：`remote-assets` 属于远程资源分发基础设施，不在商业化清单中，已在 P2 实现纯核心客户端（`@ventogame/remote-assets`，注入 transport/storage）；account / update / compliance / analytics 骨架按 ADR-0013 推迟至 P4/P5。
 
@@ -379,7 +379,7 @@ export interface GameplayStateService {
 
 ## 5. 主循环与服务的协作
 
-> **实施推迟至 P4。** 当前阶段不在主循环 / 场景切换 / 生命周期里插入任何商业化调用点（[ADR-0013](../adr/0013-commercialization-interface-only.md) §3）。下表是 P4 接入时要落地的目标形态。
+> **P4 已接入（2026-12-16，ADR-0033）**：主循环通过 `Engine` 的 `enterAdState()/exitAdState()`、`gameplayState` 注入 sink、`reportLoadingStart/Stop()`、`notifyHappyTime()`、`inputShield`、`audioMute` 钩子实现下表形态（`packages/engine` 不依赖 platform-services；Headless 集成示例 `examples/commercial-headless` 证据等级 1，非真机）。下表为已实现的语义。
 
 服务会影响主循环，必须显式建模：
 
@@ -457,7 +457,7 @@ services/
 > 本节记录 P0 切片 B（`packages/platform-services` 接口层）落地时，
 > 在文档既有形状之上**必须做出的选择**，以及与上文 §3 / §4 的差异。
 > 全部决议不与任何已生效 ADR 冲突；凡与上文不一致处，以本节为准并说明理由。
-> 实现仍然推迟到 P4/P5（ADR-0013），本节只描述**类型形状**。
+> 实现推进：P4（ADR-0033）已落地 `services/ads.json` Schema/agent-sdk 校验、Mock 与 WeChat 渠道适配器（`@ventogame/channel-mock` / `@ventogame/channel-wechat`、共享 `@ventogame/channel-contract` 契约测试套件，WeChat 为 fake SDK 等级 1）、Engine AdState/gameplay-state 钩子与核心 `RewardGuard`；account/commerce/update/compliance/social/analytics 等其他服务与真机广告验证仍按 P5 推进。
 
 ### 9.1 文件划分
 
@@ -530,7 +530,7 @@ type Capability =
    拒绝时实现必须返回 `not_shown` + `confirm-declined`，**不得**展示广告。
 7. **点位声明形状**落到 `AdPlacementDeclaration`（`id` / `type` / `trigger` / `reward` / `frequencyCap`），
    服务暴露 `listPlacements()`——这是「禁止随手 `show()`」的数据依据。
-   频次上限**只声明不执行**，风控是 P4/P5。
+   P4 已由核心 `RewardGuard` 实现频次上限与幂等 token 风控（`@ventogame/core`，注入时钟；声明数值来自 `services/ads.json` 并经 agent-sdk 校验）；真实渠道服务端校验与真机行为仍待 P5。
 
 ### 9.5 compliance：与 §3.6 的差异
 

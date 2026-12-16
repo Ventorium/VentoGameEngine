@@ -12,6 +12,7 @@
  * - `uid/`：`.vento/uids.json` UID 注册表（ADR-0014 §3）
  * - `generated/`：由 `specs/` 生成的 TS 类型（**禁止手改**，`bun run gen:schema-types`）
  * - `project/`：项目加载、内存模型、事务与原子写入、操作日志与回滚、项目级操作
+ * - `ads/`：`services/ads.json` 广告点位声明的解析与校验（Schema + 跨字段规则）
  * - `components/`：项目组件定义的 Schema 派生与实例校验
  * - `scripts/`：项目脚本静态检查（平台专有 API / 动态代码 / CommonJS / 直接读写项目文件）
  * - `patch/`：JSON Patch（RFC 6902 子集，零依赖）
@@ -23,6 +24,7 @@ export * from './schema';
 export * from './json';
 export * from './uid';
 export * from './project';
+export * from './ads';
 export * from './components';
 export * from './scripts';
 export * from './patch';

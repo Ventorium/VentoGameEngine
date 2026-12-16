@@ -4,6 +4,7 @@
 // 同步检查：`bun run check:schema-types`（产物与 Schema 不一致时以非零退出码失败）。
 // ─────────────────────────────────────────────────────────────────────────────
 
+export type { VentoAds, VentoAdsPlacement, VentoAdsReward, VentoAdsRewardGrantPolicy, VentoAdsFrequencyCap } from './ads';
 export type { AssetRef } from './asset-ref';
 export type { VentoBundle } from './bundle';
 export type { ComponentSchema, ComponentSchemaTypeName } from './component-schema';

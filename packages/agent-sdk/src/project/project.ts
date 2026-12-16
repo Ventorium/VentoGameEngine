@@ -40,6 +40,7 @@ import { walkFiles } from './walk';
 
 /** `getSchema` 支持的 kind。 */
 export const SCHEMA_KINDS: readonly string[] = [
+  'ads',
   'asset-ref',
   'bundle',
   'component-schema',

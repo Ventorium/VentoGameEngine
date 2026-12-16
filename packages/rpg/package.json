@@ -1,0 +1,16 @@
+{
+  "name": "@ventogame/rpg",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame P4 RPG Framework（业务层）：纯 TS、确定性、数据驱动的 TileMap/寻路、角色/背包/装备、对话、任务、回合制战斗、存档与场景编排",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*"
+  }
+}

@@ -20,7 +20,13 @@
       "@ventogame/environment": ["./packages/environment/src/index.ts"],
       "@ventogame/assets-graphics": ["./packages/assets-graphics/src/index.ts"],
       "@ventogame/environment-renderer": ["./packages/environment-renderer/src/index.ts"],
-      "@ventogame/environment-audio": ["./packages/environment-audio/src/index.ts"]
+      "@ventogame/environment-audio": ["./packages/environment-audio/src/index.ts"],
+      "@ventogame/rpg": ["./packages/rpg/src/index.ts"],
+      "@ventogame/channel-mock": ["./packages/channel-mock/src/index.ts"],
+      "@ventogame/channel-contract": ["./packages/channel-contract/src/index.ts"],
+      "@ventogame/channel-wechat": ["./packages/channel-wechat/src/index.ts"],
+      "@ventogame/text": ["./packages/text/src/index.ts"],
+      "@ventogame/renderer-tilemap": ["./packages/renderer-tilemap/src/index.ts"]
     }
   },
   "include": ["tools/**/*.ts", "tests/**/*.ts", "examples/**/*.ts"]

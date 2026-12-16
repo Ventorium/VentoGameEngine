@@ -1,0 +1,18 @@
+{
+  "name": "@ventogame/text",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame P4 文字渲染模块：内置 5x7 点阵字体、字形子集与图集生成、图集上传、排版（测量/换行/对齐）、打字机与 SpriteBatch 文本精灵生成（后端无关，基于 @ventogame/graphics / @ventogame/renderer-2d）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/graphics": "workspace:*",
+    "@ventogame/renderer-2d": "workspace:*"
+  }
+}

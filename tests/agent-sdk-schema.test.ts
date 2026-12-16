@@ -305,6 +305,7 @@ describe('SchemaRegistry 与 specs/', () => {
   test('加载 specs/ 全部 Schema 且全部可编译', async () => {
     const registry = await loadRegistry();
     expect(registry.listIds()).toEqual([
+      'ads.schema.json',
       'asset-ref.schema.json',
       'bundle.schema.json',
       'component-schema.schema.json',

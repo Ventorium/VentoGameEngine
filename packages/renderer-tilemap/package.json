@@ -1,0 +1,18 @@
+{
+  "name": "@ventogame/renderer-tilemap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 2D 瓦片地图渲染器：正交/等距瓦片层转 SpriteBatch 精灵、瓦片图集 UV、确定性层级/深度排序与可选视锥裁剪",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/core": "workspace:*",
+    "@ventogame/graphics": "workspace:*",
+    "@ventogame/renderer-2d": "workspace:*"
+  }
+}

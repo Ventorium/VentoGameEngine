@@ -1,0 +1,17 @@
+{
+  "name": "@ventogame/channel-contract",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 共享广告渠道契约测试包：runAdsContractSuite 等断言与脚本驱动接口（仅用于测试/验收，不进入运行包；依赖 bun:test）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts"
+  },
+  "dependencies": {
+    "@ventogame/platform-services": "workspace:*"
+  }
+}

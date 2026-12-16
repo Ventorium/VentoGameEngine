@@ -310,6 +310,8 @@ export default defineComponent({
 
 - **运行时实现状态（2026-12-16，ADR-0030）**：`@ventogame/environment` 的 `normalizeEnvironmentPreset` 与 `specs/env.schema.json` 对齐并收紧运行时范围（`version` 仅 1；`weather.type` 仅内置 `clear/rain/snow/fog`；`lighting.preset` 内置 `auto/overcast-soft/bright-day/night-blue/sunset-warm`；未知字段按 Schema 忽略或拒绝规则明确；非法输入 `INVALID_ARGUMENT` 带 path/hint）；`EnvironmentController`/`EnvironmentTimeline` 由代码驱动插值与天气/光照事件，不直接读写 `env/*.env.json`（资源加载/场景引用接线待后续）；`scripts`/CLI 的 env 预设校验仍由 `specs/env.schema.json` 负责。
 
+- **P4 数据/业务实现状态（2026-12-16，ADR-0032–0034）**：`services/ads.json` 已由 `specs/ads.schema.json` 单一定义并生成 `VentoAds` 类型，`@ventogame/agent-sdk` `parseAdsConfig/validateAdsConfig` 执行 Schema 与跨字段校验；`resources/*.res.json` 的 RPG 定义（角色/技能/物品/任务/对话/敌人）目前在 `@ventogame/rpg` 以 TS 接口 + 运行时校验函数表达，尚未提升为 Schema；`examples/rpg-headless` 与 `examples/commercial-headless` 为 Headless 示例，RPG 视觉渲染/真实项目加载待后续。
+
 ## 10. 校验（`vento validate`）
 
 | 检查 | 级别 |
@@ -352,7 +354,7 @@ export default defineComponent({
 | `shader-wgsl-lint` | **显式跳过** | WGSL linter 已在 `tools/shaders/lint-wgsl.ts`（构建期工具）落地；尚未接入 Project Validator（接线排后续切片） |
 | `min-feature-level` | **显式跳过** | 需要 P1 的 Capability 数据 |
 | `services-availability` | **显式跳过** | 商业化能力实现后置（ADR-0013） |
-| `services-schema` | **显式跳过** | `specs/` 目前没有 services Schema（商业化配置后置，ADR-0013）；services 文件仍做严格解析与规范化检查 |
+| `services-schema` | 已实现（`services/ads.json` 用 `ads.schema.json` 校验；其他 `services/*.json` 条件跳过并说明原因） | P4 已落地 `specs/ads.schema.json`（ADR-0033）；其余 services 配置（update/account/compliance）仍无 Schema |
 | `ad-placement-refs` | **显式跳过** | 广告点位配置与 services Schema 一起后置（ADR-0013） |
 
 条件跳过（同样进 `skipped`）：未注入组件 catalog（`componentCatalog` / `loadComponents` / `projectRoot`）时

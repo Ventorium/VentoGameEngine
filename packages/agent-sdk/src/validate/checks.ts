@@ -146,15 +146,15 @@ export const CHECKS: readonly CheckDescriptor[] = [
     status: 'skipped',
     level: 'error',
     spec: '错误（按平台）',
-    reason: '商业化能力实现后置（ADR-0013）：P0–P3 只落接口，没有渠道实现与 Capability 数据',
+    reason:
+      '目前没有可用的 Platform + Channel Capability 表（P4 仅落地 Mock 渠道适配器，真实渠道与平台能力表待后续切片），无法判定 services 在目标平台可用',
   },
   {
     id: 'services-schema',
-    title: 'services/*.json 符合 Schema',
-    status: 'skipped',
+    title: 'services/*.json 符合 Schema（services/ads.json 已接入 ads.schema.json）',
+    status: 'implemented',
     level: 'error',
-    spec: '错误',
-    reason: 'specs/ 目前没有 services Schema（商业化配置后置，ADR-0013）；services 文件只做严格解析与规范化检查',
+    spec: '错误（ads.json 走 specs/ads.schema.json + 跨字段规则；其余服务配置尚无 Schema → 条件跳过）',
   },
   {
     id: 'ad-placement-refs',
@@ -162,7 +162,8 @@ export const CHECKS: readonly CheckDescriptor[] = [
     status: 'skipped',
     level: 'error',
     spec: '错误',
-    reason: '广告点位配置与 services Schema 一起后置（ADR-0013），没有点位声明可校验',
+    reason:
+      '广告点位声明已由 services-schema 校验（specs/ads.schema.json + 跨字段规则）；业务脚本对点位 ID 的引用扫描尚未实现（需脚本静态分析接入），未校验业务代码是否只引用已声明点位',
   },
 ];
 

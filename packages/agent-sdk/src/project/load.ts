@@ -11,6 +11,7 @@
 
 import { fileURLToPath } from 'node:url';
 
+import { ADS_SCHEMA_ID, validateAdsConfig } from '../ads/config';
 import { SchemaRegistry } from '../schema/registry';
 import { UidRegistry } from '../uid/registry';
 
@@ -75,14 +76,19 @@ function loadFile(
   }
   const value = parsed.value;
 
-  if (classification.schemaId !== undefined) {
-    const issues = validateProjectJson(registry, classification.schemaId, value, path);
-    errors.push(...issues);
-  }
+  if (classification.schemaId === ADS_SCHEMA_ID) {
+    // 广告点位声明：Schema + 版本检查 + 跨字段规则（重复 id / reward 约束 / frequencyCap）。
+    errors.push(...validateAdsConfig(registry, value, path));
+  } else {
+    if (classification.schemaId !== undefined) {
+      const issues = validateProjectJson(registry, classification.schemaId, value, path);
+      errors.push(...issues);
+    }
 
-  const versionError = checkVersion(registry, path, classification, value, supportedVentoVersions);
-  if (versionError !== undefined) {
-    errors.push(versionError);
+    const versionError = checkVersion(registry, path, classification, value, supportedVentoVersions);
+    if (versionError !== undefined) {
+      errors.push(versionError);
+    }
   }
 
   const serialized = stringifyProjectJson(registry, classification.schemaId, value, path);

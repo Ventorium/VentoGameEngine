@@ -300,6 +300,8 @@ Environment Controller 产出全局参数块，各 Pass 统一消费（见 [01](
 - 天气/时间变化时更新一次，**不逐帧遍历所有物体**。
 
 **P3 实现状态（2026-12-16，ADR-0030）**：`@ventogame/environment-renderer` 提供 `EnvironmentUniformBuffer`（96 字节 `['uniform','copy-dst']`，仅 `controller.uniformVersion` 变化时 `writeBuffer` 一次，`sync()` 同版本返回 false，多 Pass 共享）与 `EnvironmentSkyRenderer`/`EnvironmentWeatherRenderer`/`EnvironmentSurfaceRenderer`（全屏三角形、显式 pipeline/layout/bind group、`render(passEncoder)`、显式 `dispose`，不按后端名分支）；GLSL ES 3.00 经构建期 naga 生成、WebGPU 运行时使用 WGSL 变体（规范顶点 `clip.y=-1` 顶部约定见 ADR-0030）；真实 Chrome 159 WebGL2 vs WebGPU 五预设 tolerance 0 0 像素差异（`tools/spikes/environment-demo` 36/36，等级 2 仅本机，非真机/微信）。引擎 `PassEncoder.setPipeline` 要求当前槽位 layout 一致，因此 Sky/Surface/Weather 必须拆为独立串行 RenderPass；WebGPU 真实驱动同帧多写像素用例、实例化粒子、真机验证仍待做。
+
+**P4 渲染模块（2026-12-16，ADR-0034）**：`@ventogame/text`（内置 5×7 ASCII 字体子集/图集 RGBA8 bottom-up 匹配 ADR-0026、`uploadFontAtlas` 显式释放、`layoutText` 换行/对齐、Unicode 码点 `Typewriter`、`buildTextSprites/addTextToBatch` 复用 SpriteBatch）与 `@ventogame/renderer-tilemap`（正交/等距瓦片精灵、图集 UV、层/深度排序、动画帧、AABB 裁剪、`buildTileMapSprites/drawTileMap`）均只依赖统一 Renderer API/`Sprite`，不新增着色器、不按后端名分支、不拥有调用方纹理；`@ventogame/renderer-2d` 新增确定性 `SpriteAnimation`（帧 uvRect/事件/循环/`toSprite`，ADR-0032）。全部为 fake/Null 等级 1 测试，真实浏览器字形/瓦片方向与像素一致性待后续 RPG 视觉 Demo 验证。
 - UI Pass 不消费世界光照参数（UI 不受世界光照影响）。
 
 ## 9. 截图路径

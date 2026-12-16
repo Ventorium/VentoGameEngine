@@ -152,17 +152,20 @@
 
 ### 9.1 广告
 
-| 事实 | 约束 |
-|---|---|
-| `wx.createRewardedVideoAd({ adUnitId, multiton })` | **小游戏端为全局单例**；创建后自动拉取，关闭后拉取下一条 |
-| `RewardedVideoAd.onClose(res)` 的 `res.isEnded` | **是否完整观看**——奖励发放以此为准 |
-| `wx.createBannerAd({ adUnitId, style })` | **每次调用返回新实例**；按设定宽度等比缩放，实际尺寸由 `onResize` 给出 |
-| `wx.createInterstitialAd({ adUnitId, isRewarded, rewardLabel, rewardAmount })` | 普通插屏与激励插屏是**两个独立单例**；**小游戏刚启动的短时间内调用 `show()` 会被拦截**（Promise reject + `onError`，errCode **1004**） |
-| 广告为原生组件，层级高于 Canvas，覆盖在整个小游戏 Canvas 之上 | **播放期间 JS 逻辑与渲染被暂停**，用户不能操作小游戏 |
-| 每个用户每天可观看激励视频的次数有限 | 展示前先判断是否拉取成功；必须注册 `onError` |
+> 以下事实于 2026-12-16 按本地官方文档镜像 `docs/vendor/wechat-minigame/`（`_manifest.json` 抓取时间 2026-12-15T03:15:18.570Z）复核；**镜像会过期，接入/真机验证前必须回官方站点复核**。此前版本中插屏参数/实例语义、启动拦截错误码等记录与镜像不一致，已据镜像更正（详见 `packages/channel-wechat/README.md`）。
 
-> 完整限制（每日次数、层级、尺寸、错误码表）**待逐项核验**。广告点位必须数据化声明，见 [architecture/08-platform-services.md](../architecture/08-platform-services.md) §3.2。
+| 事实 | 约束 | 来源（镜像路径） |
+|---|---|---|
+| `wx.createRewardedVideoAd({ adUnitId, multiton? })` | **小游戏端为全局单例**；创建后自动拉取，关闭后拉取下一条；基础库 3.7.7+ 拉取失败 1004 时默认生成兜底分享页（`onLoad` 带 `useFallbackSharePage:true`，`onError` 不触发；可用 `multiton`/配置关闭） | `minigame/dev/api/ad/wx.createRewardedVideoAd.md`、`dev/guide/open-ability/ad/rewarded-video-ad.md` |
+| `RewardedVideoAd.onClose(res)` 的 `res.isEnded` | **是否完整观看**——奖励发放以此为准；缺失/非 true 保守不发奖；`onError` 错误码 1004 = 无合适广告（正常情况，需兼容） | `minigame/dev/api/ad/RewardedVideoAd.onClose.md`、`RewardedVideoAd.onError.md` |
+| `RewardedVideoAd.setServerSideVerificationData`（基础库 3.10.3+） | 仅向开发者服务端**透传**自定义字段；客户端仍只有 `onClose`/`isEnded`，**无客户端可验证回执**，`serverVerifiedReward` 仍为不可用 | `minigame/dev/api/ad/RewardedVideoAd.setServerSideVerificationData.md` |
+| `wx.createInterstitialAd({ adUnitId })` | 仅 `adUnitId` 参数；**每次调用返回全新实例**（镜像未见 `isRewarded`/`rewardLabel`/`rewardAmount`，亦未见"普通/激励插屏两个独立单例"表述） | `minigame/dev/api/ad/wx.createInterstitialAd.md` |
+| `InterstitialAd.show()` 错误码 | **2001** 启动一定时间内不允许展示插屏；2002 距上次广告间隔不足；2003 正在播放其他广告；2004 渲染失败；2005 调用异常；`onError` 1004 为无合适广告（不是启动拦截） | `minigame/dev/api/ad/InterstitialAd.show.md`、`InterstitialAd.onError.md` |
+| `wx.createBannerAd({ adUnitId, style })` | **每次调用返回新实例**；按设定宽度等比缩放，实际尺寸由 `onResize` 给出；**基础库 3.5.5+ 接口停止维护，官方建议改用 `wx.createCustomAd`** | `minigame/dev/api/ad/wx.createBannerAd.md`、`BannerAd.onResize.md` |
+| 广告为原生组件，层级高于 Canvas，覆盖在整个小游戏 Canvas 之上 | **播放期间 JS 逻辑与渲染被暂停**，用户不能操作小游戏 | `minigame/dev/guide/open-ability/ad/rewarded-video-ad.md` 等 |
+| 每个用户每天可观看激励视频的次数有限 | 展示前先判断是否拉取成功；必须注册 `onError` | `minigame/dev/guide/open-ability/ad/rewarded-video-ad.md` |
 
+> 完整限制（每日次数、层级、尺寸、完整错误码表）**仍待逐项核验**；当前 `@ventogame/channel-wechat` 错误码映射以镜像为准，真机验证前需复核。广告点位必须数据化声明，见 [architecture/08-platform-services.md](../architecture/08-platform-services.md) §3.2；`services/ads.json` Schema 见 `specs/ads.schema.json`。
 ### 9.2 登录与账号
 
 | 事实 | 约束 |

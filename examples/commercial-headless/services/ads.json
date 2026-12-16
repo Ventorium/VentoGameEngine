@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "placements": [
+    {
+      "id": "battle-revive",
+      "type": "rewarded",
+      "trigger": "战斗失败后观看激励视频复活并领取补给",
+      "reward": {
+        "kind": "revive",
+        "grant": {
+          "policy": "client-acknowledged"
+        }
+      },
+      "frequencyCap": {
+        "maxPerSession": 2,
+        "minIntervalMs": 30000,
+        "maxPerDay": 10
+      }
+    },
+    {
+      "id": "shop-gold-pack",
+      "type": "rewarded",
+      "trigger": "商店领取额外金币（高价值，需服务端校验）",
+      "reward": {
+        "kind": "gold-pack",
+        "grant": {
+          "policy": "server-verification-required"
+        }
+      },
+      "frequencyCap": {
+        "maxPerSession": 2,
+        "maxPerDay": 5
+      }
+    },
+    {
+      "id": "between-waves",
+      "type": "interstitial",
+      "trigger": "波次结算后插屏",
+      "frequencyCap": {
+        "maxPerSession": 3,
+        "minIntervalMs": 60000,
+        "maxPerDay": 20
+      }
+    },
+    {
+      "id": "shop-banner",
+      "type": "banner",
+      "trigger": "商店界面底部常驻横幅"
+    }
+  ]
+}

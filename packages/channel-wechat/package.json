@@ -1,0 +1,16 @@
+{
+  "name": "@ventogame/channel-wechat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame 微信小游戏流量主渠道适配器：AdsService 四态 + 注入式 SDK 边界（不直接访问全局 wx；纯 TS，无 DOM/Node/计时器/随机/墙钟）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ventogame/platform-services": "workspace:*"
+  }
+}

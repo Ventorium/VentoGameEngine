@@ -7,6 +7,9 @@
  * - 边沿语义：`wasKeyPressed` / `wasPointerPressed` 等只在从“未按下”变为“按下”时为真；
  *   同一帧内多次按下 / 释放保留边沿直到 `endFrame()`；`endFrame()` 只清理本帧边沿、
  *   滚轮增量与事件缓冲，保留持续按住状态与指针位置。
+ * - 挂起语义（`suspend()` / `resume()` / `setSuspended()` / `suspended`，用于广告态
+ *   输入屏蔽）：挂起期间 `handleInput` 忽略全部事件（不校验、不更新、不产生边沿）；
+ *   进入挂起时清空全部输入状态与边沿，恢复后旧按键 / 指针不会产生陈旧 pressed 边沿。
  */
 
 import { EngineError, type Unsubscribe } from '@ventogame/core';
@@ -210,8 +213,42 @@ export class InputState {
   private wheelDeltaX = 0;
   private wheelDeltaY = 0;
   private events: InputEvent[] = [];
+  private suspendedValue = false;
+
+  /** 是否处于挂起态（挂起期间所有输入被忽略）。 */
+  get suspended(): boolean {
+    return this.suspendedValue;
+  }
+
+  /**
+   * 幂等设置挂起态。进入挂起时清空全部输入状态（按键 / 指针 / 边沿 / 滚轮 / 事件缓冲），
+   * 避免恢复后出现陈旧边沿。非法参数抛 `INVALID_ARGUMENT`。
+   */
+  setSuspended(suspended: boolean): void {
+    if (typeof suspended !== 'boolean') {
+      throw invalidArgument(
+        'suspended must be a boolean',
+        { suspended },
+        '传入 true 挂起输入、false 恢复输入',
+      );
+    }
+    if (this.suspendedValue === suspended) return;
+    this.suspendedValue = suspended;
+    if (suspended) this.reset();
+  }
+
+  /** 挂起输入（等价于 `setSuspended(true)`，幂等）。 */
+  suspend(): void {
+    this.setSuspended(true);
+  }
+
+  /** 恢复输入（等价于 `setSuspended(false)`，幂等）。 */
+  resume(): void {
+    this.setSuspended(false);
+  }
 
   handleInput(event: InputEvent): void {
+    if (this.suspendedValue) return;
     const raw: unknown = event;
     if (typeof raw !== 'object' || raw === null) {
       throw invalidArgument('input event must be an object', { value: raw });

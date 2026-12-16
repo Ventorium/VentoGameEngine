@@ -4,9 +4,12 @@
  * - Schema 校验用 `SchemaRegistry` + `specs/`（复用 `validateProjectJson`，Schema 自身损坏 → `INTERNAL_ERROR`）；
  * - 未知 / 过高的 `version` → `VERSION_MISMATCH` + 迁移提示；
  * - 规范化用 `isCanonical`（与 `vento fmt` 同一个序列化器），不规范化 → 错误 + `vento fmt` 提示；
- * - `services/*.json` 目前没有 Schema：**显式跳过**（`services-schema`），但仍做严格解析与规范化检查。
+ * - `services/ads.json` 接入 `ads.schema.json`（P4）+ 跨字段规则（`validateAdsConfig`）；
+ * - 其余 `services/*.json`（update / account / compliance / gameplay 等）目前没有 Schema：
+ *   **显式跳过**（`services-schema`，带精确原因），但仍做严格解析与规范化检查。
  */
 
+import { ADS_SCHEMA_ID, validateAdsConfig } from '../ads/config';
 import { isCanonical } from '../json/canonical';
 import { SUPPORTED_VENTO_VERSIONS } from '../project/load';
 import {
@@ -20,7 +23,10 @@ import type { ValidationContext } from './context';
 import type { SnapshotFile } from './snapshot';
 
 const SERVICES_SCHEMA_REASON =
-  'specs/ 目前没有 services Schema（商业化配置后置，ADR-0013）；services 文件只做严格解析与规范化检查';
+  'services/*.json 中目前仅 ads.json 接入 Schema（specs/ads.schema.json）；其余服务配置（update / account / compliance / gameplay 等）尚无 Schema（ADR-0013 后置），这些文件只做严格解析与规范化检查';
+
+const NO_SERVICES_FILES_REASON =
+  '项目未声明 services/*.json（没有 services/ads.json 可校验）；services-schema 未做任何验证';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -81,17 +87,32 @@ export function checkJsonSchema(context: ValidationContext): void {
       if (file.kind === 'service') {
         context.skip('services-schema', SERVICES_SCHEMA_REASON);
       }
-    } else if (!registry.has(file.schemaId)) {
+      checkVersion(context, file);
+      continue;
+    }
+    if (!registry.has(file.schemaId)) {
       issues.error('json-schema', 'INTERNAL_ERROR', `未注册的 Schema "${file.schemaId}"`, {
         path: file.path,
         hint: `specs/ 缺少该 Schema；已注册：${registry.listIds().join(' ') || '(空)'}`,
       });
-    } else {
-      for (const error of validateProjectJson(registry, file.schemaId, file.data, file.path)) {
+      checkVersion(context, file);
+      continue;
+    }
+    if (file.schemaId === ADS_SCHEMA_ID) {
+      // validateAdsConfig 已包含 Schema 校验 + 版本检查 + 跨字段规则，不重复跑通用分支。
+      for (const error of validateAdsConfig(registry, file.data, file.path)) {
         issues.fromProjectError('json-schema', 'error', error);
       }
+      continue;
+    }
+    for (const error of validateProjectJson(registry, file.schemaId, file.data, file.path)) {
+      issues.fromProjectError('json-schema', 'error', error);
     }
     checkVersion(context, file);
+  }
+
+  if (!snapshot.files.some((file) => file.kind === 'ads' || file.kind === 'service')) {
+    context.skip('services-schema', NO_SERVICES_FILES_REASON);
   }
 }
 

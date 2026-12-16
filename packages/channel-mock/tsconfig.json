@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "types": ["bun"],
+    "paths": {
+      "@ventogame/platform-services": ["../platform-services/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

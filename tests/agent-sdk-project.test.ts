@@ -542,13 +542,14 @@ describe('fixRefs：UID 权威引用', () => {
 
   test('services 目录（无 Schema）里的 path-only 引用被 fixRefs 拦截', async () => {
     const { fs } = await createProject();
-    fs.seed('services/ads.json', '{\n  "placements": [{ "path": "assets/imported/banner.webp" }]\n}\n');
+    // ads.json 已接入 ads.schema.json；用尚无 Schema 的 update.json 隔离验证 fixRefs 的纯语义检查。
+    fs.seed('services/update.json', '{\n  "placements": [{ "path": "assets/imported/banner.webp" }]\n}\n');
     const project = await openProject(fs);
     const before = fs.snapshot();
     const errors = expectFail(await project.fixRefs());
 
     expect(errors[0]?.code).toBe('VALIDATION_FAILED');
-    expect(errors[0]?.path).toBe('services/ads.json');
+    expect(errors[0]?.path).toBe('services/update.json');
     expect(errors[0]?.pointer).toBe('/placements/0');
     expect(fs.snapshot()).toEqual(before);
   });

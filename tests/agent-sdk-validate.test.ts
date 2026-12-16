@@ -169,11 +169,12 @@ describe('CHECKS 表', () => {
         expect(descriptor.reason?.length ?? 0).toBeGreaterThan(0);
       }
     }
+    // services-schema 已实现（services/ads.json 接入 ads.schema.json），仅在无 Schema 的
+    // services 文件 / 无 services 文件时**条件跳过**，不再是无条件跳过项。
     expect(ALWAYS_SKIPPED_CHECKS.map((item) => item.id)).toEqual([
       'shader-wgsl-lint',
       'min-feature-level',
       'services-availability',
-      'services-schema',
       'ad-placement-refs',
     ]);
   });
@@ -321,12 +322,15 @@ describe('检查项 2 / 3：Schema、版本与规范化', () => {
     expect(result.errors.some((item) => item.check === 'script-platform-api')).toBe(true);
   });
 
-  test('services/*.json 无 Schema → services-schema 显式跳过', async () => {
+  test('其余 services/*.json 无 Schema → services-schema 显式跳过（ads.json 已接入 Schema）', async () => {
     const { fs, reg } = await baseProject();
-    writeJson(fs, reg, 'services/ads.json', { placements: [] });
+    writeJson(fs, reg, 'services/update.json', { version: 1 });
 
     const result = await validate(fs, await emptyCatalog());
     expect(skippedIds(result)).toContain('services-schema');
+    const skipped = result.skipped.find((item) => item.check === 'services-schema');
+    expect(skipped?.reason).toContain('ads.json');
+    expect(skipped?.reason).toContain('update');
   });
 });
 
@@ -394,14 +398,14 @@ describe('检查项 4 / 5：UID、引用与资源存在性', () => {
     expect(unknown?.code).toBe('ASSET_NOT_FOUND');
   });
 
-  test('只写 path 不写 uid → VALIDATION_FAILED（services 无 Schema，隔离验证）', async () => {
+  test('只写 path 不写 uid → VALIDATION_FAILED（用无 Schema 的 services 文件隔离验证）', async () => {
     const { fs, reg } = await baseProject();
-    writeJson(fs, reg, 'services/ads.json', { placements: [{ path: 'assets/imported/banner.webp' }] });
+    writeJson(fs, reg, 'services/update.json', { placements: [{ path: 'assets/imported/banner.webp' }] });
 
     const result = await validate(fs, await emptyCatalog());
     const issue = result.errors.find((item) => item.check === 'reference-integrity');
     expect(issue?.code).toBe('VALIDATION_FAILED');
-    expect(issue?.path).toBe('services/ads.json');
+    expect(issue?.path).toBe('services/update.json');
     expect(issue?.pointer).toBe('/placements/0');
     expect(issue?.hint).toContain('uid');
   });

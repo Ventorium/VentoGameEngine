@@ -25,6 +25,26 @@ export {
 } from './math';
 export type { Vec3 } from './math';
 
+export { REWARD_DAY_MS, RewardGuard } from './reward-guard';
+export type {
+  ConsumeGrantOptions,
+  IssueTokenOptions,
+  RewardCheckAllowed,
+  RewardCheckCap,
+  RewardCheckDenied,
+  RewardCheckResult,
+  RewardFrequencyCap,
+  RewardGrantInput,
+  RewardGrantPolicy,
+  RewardGrantRecord,
+  RewardGrantResult,
+  RewardGuardOptions,
+  RewardPlacementStats,
+  RewardPolicy,
+  RewardToken,
+  RewardVerification,
+} from './reward-guard';
+
 export { Scheduler } from './scheduler';
 export type {
   PhaseReport,

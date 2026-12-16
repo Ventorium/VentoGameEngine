@@ -1,8 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.26.0 ｜ 更新日期：2026-12-16
+> 文档版本：0.27.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测/资源管线/设备帧与绘制/真实异步回读、真实 WebGPU 2D Demo 26/26 与 WebGL2 golden 0 差异、mipmap 生成、`writeTexture` 帧内 COW、真实双后端环境 Demo 36/36、音频/输入平台接口、PC Web Demo 27/27 已完成；手机 H5/微信真机验证、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 资源管线核心与验收级集成已完成（`@ventogame/assets`、`asset-compiler`、`@ventogame/remote-assets` 本地 HTTP/FS spike 49/49、`@ventogame/assets-graphics` 上传适配器、30 轮场景切换与回滚/版本/预算/续传集成；生产化平台持久化存储适配器、Studio/热更新后置，account/update/compliance/analytics 按 ADR-0013 推迟 P4/P5）；P3 动态环境系统已落地核心与验收级真实双后端 Demo（`@ventogame/environment` 预设/96B UBO/控制器/timeline/音频计划、`@ventogame/environment-renderer` Sky/Weather/Surface 串行 Pass、`@ventogame/environment-audio` 导演；真实 headless Chrome WebGPU+WebGL2 五预设 0 像素差异、过渡/空闲 Profile 36/36；证据等级 2 仅本机，非真机/微信；实例化粒子/真实音频播放/真机未验证）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测/资源管线/设备帧与绘制/真实异步回读、真实 WebGPU 2D Demo 26/26 与 WebGL2 golden 0 差异、mipmap 生成、`writeTexture` 帧内 COW、真实双后端环境 Demo 36/36、音频/输入平台接口、PC Web Demo 27/27 已完成；手机 H5/微信真机验证、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 资源管线核心与验收级集成已完成（`@ventogame/assets`、`asset-compiler`、`@ventogame/remote-assets` 本地 HTTP/FS spike 49/49、`@ventogame/assets-graphics` 上传适配器、30 轮场景切换与回滚/版本/预算/续传集成；生产化平台持久化存储适配器、Studio/热更新后置）；P3 动态环境系统已完成核心与真实双后端 Demo（`@ventogame/environment`、`@ventogame/environment-renderer`、`@ventogame/environment-audio`；真实 headless Chrome WebGL2+WebGPU 五预设 0 差异 36/36，等级 2 本机，非真机/微信；实例化粒子/真实音频播放/真机未验证）；P4 武侠 RPG 业务框架与商业化运行时已落地核心/Headless 验收（`@ventogame/rpg`、`@ventogame/engine` AdState、`@ventogame/core` RewardGuard、`@ventogame/agent-sdk` ads Schema 校验、`@ventogame/channel-contract`/`channel-mock`/`channel-wechat` 同组广告契约、`@ventogame/text`、`@ventogame/renderer-tilemap`、`@ventogame/renderer-2d` SpriteAnimation；Headless 全流程 168 项、商业化 Headless 示例 22 项、WeChat 适配器 fake SDK 等级 1；真实浏览器 RPG 视觉渲染、真机广告/服务端奖励校验未验证）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -65,6 +65,9 @@
 | [0029](adr/0029-webgpu-write-texture-frame-cow.md) | **WebGPU `writeTexture` 帧内写时复制（COW）** | 已生效（2026-12-16） |
 | [0030](adr/0030-p3-environment-system.md) | **P3 动态环境系统（核心/统一 Uniform/渲染/音频）** | 已生效（2026-12-16） |
 | [0031](adr/0031-assets-graphics-uploader-adapter.md) | **生产化 GraphicsDevice `AssetUploader` 适配器** | 已生效（2026-12-16） |
+| [0032](adr/0032-p4-rpg-framework-and-sprite-animation.md) | **P4 RPG 业务框架与 2D 帧动画** | 已生效（2026-12-16） |
+| [0033](adr/0033-p4-commercialization-runtime.md) | **P4 商业化运行时（AdState/奖励风控/广告 Schema/Mock 与首个真实渠道）** | 已生效（2026-12-16） |
+| [0034](adr/0034-p4-text-and-tilemap-rendering.md) | **P4 2D 文字渲染与瓦片地图渲染模块** | 已生效（2026-12-16） |
 
 ## 文档状态标记
 
@@ -121,7 +124,10 @@ docs/
 │   ├── 0028-asset-compiler-and-remote-assets.md
 │   ├── 0029-webgpu-write-texture-frame-cow.md
 │   ├── 0030-p3-environment-system.md
-│   └── 0031-assets-graphics-uploader-adapter.md
+│   ├── 0031-assets-graphics-uploader-adapter.md
+│   ├── 0032-p4-rpg-framework-and-sprite-animation.md
+│   ├── 0033-p4-commercialization-runtime.md
+│   └── 0034-p4-text-and-tilemap-rendering.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

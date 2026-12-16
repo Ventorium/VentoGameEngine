@@ -1,0 +1,17 @@
+{
+  "name": "@ventogame/channel-mock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "VentoGame Mock 渠道适配器：AdsService 四态结果可脚本化（viewed/dismissed/not_shown/error）+ 最小 GameplayStateService（纯 TS，仅用于 Headless / 测试 / AI 验收；不联网、无真实 SDK）",
+  "main": "./src/index.ts",
+  "module": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts"
+  },
+  "dependencies": {
+    "@ventogame/platform-services": "workspace:*"
+  }
+}
