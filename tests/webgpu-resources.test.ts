@@ -376,6 +376,111 @@ describe('G4b-1 — Buffer 与 writeBuffer（fake WebGPU，证据等级 1）', (
     expect(device.queueCalls.length).toBe(before);
   });
 
+  test('帧内写时复制（ADR-0026）：已被 draw 引用的 Buffer 在打开帧内再写入时换新原生 Buffer 并上传完整影子', () => {
+    const { device, resources } = setup();
+    const buffer = resources.createBuffer({ label: 'cow', size: 6, usage: ['uniform'] });
+    const firstNative = resources.getBufferInfo(buffer).native;
+    // 未打开帧跟踪：直接 queue.writeBuffer，保留调用方数据引用。
+    const first = new Uint8Array([1, 2, 3, 4]);
+    resources.writeBuffer(buffer, first);
+    const firstCall = device.queueCalls.filter((call) => call.kind === 'writeBuffer').at(-1);
+    expect(firstCall?.data).toBe(first);
+    expect(firstCall?.buffer).toBe(firstNative);
+
+    resources.beginWriteTracking();
+    // getBufferInfo 是 draw 时解析顶点 / 索引 / BindGroup Buffer 的同一入口 → 标记为已引用。
+    expect(resources.getBufferInfo(buffer).native).toBe(firstNative);
+    const writesBefore = device.queueCalls.filter((call) => call.kind === 'writeBuffer').length;
+    resources.writeBuffer(buffer, new Uint8Array([9, 9, 9, 9]), 0);
+
+    const createdBuffers = device.created.filter((record) => record.kind === 'buffer');
+    expect(createdBuffers).toHaveLength(2);
+    expect(createdBuffers[1]?.descriptor).toEqual({
+      size: 8,
+      usage: WebGPUBufferUsage.COPY_DST | WebGPUBufferUsage.UNIFORM,
+    });
+    const newNative = resources.getBufferInfo(buffer).native;
+    expect(createdBuffers[1]?.handle).toBe(newNative);
+    expect(newNative).not.toBe(firstNative);
+    expect(resources.getBufferInfo(buffer).size).toBe(6);
+
+    const writes = device.queueCalls.filter((call) => call.kind === 'writeBuffer');
+    expect(writes).toHaveLength(writesBefore + 1);
+    const cowCall = writes.at(-1);
+    expect(cowCall?.buffer).toBe(newNative);
+    expect(cowCall?.bufferOffset).toBe(0);
+    expect(cowCall?.data).toBeInstanceOf(Uint8Array);
+    expect([...(cowCall?.data as Uint8Array)]).toEqual([9, 9, 9, 9, 0, 0, 0, 0]);
+
+    resources.endWriteTracking();
+    expect(
+      device.destroyed.some((entry) => entry.kind === 'buffer' && entry.handle === firstNative),
+    ).toBe(true);
+    // 跟踪结束后写入直接命中当前原生 Buffer，不再触发写时复制。
+    resources.writeBuffer(buffer, new Uint8Array([7, 7, 7, 7]), 0);
+    expect(device.created.filter((record) => record.kind === 'buffer')).toHaveLength(2);
+    expect(resources.getBufferInfo(buffer).native).toBe(newNative);
+  });
+
+  test('帧内未参与 draw 的 Buffer、0 长度写入与帧外写入保持直接 queue.writeBuffer（不触发写时复制）', () => {
+    const { device, resources } = setup();
+    const buffer = resources.createBuffer({ size: 8, usage: ['vertex'] });
+    const native = resources.getBufferInfo(buffer).native;
+    resources.beginWriteTracking();
+    resources.writeBuffer(buffer, new Float32Array([1, 2]), 0);
+    const firstCall = device.queueCalls.filter((call) => call.kind === 'writeBuffer').at(-1);
+    expect(firstCall?.buffer).toBe(native);
+    expect(firstCall?.data).toBeInstanceOf(Float32Array);
+    expect(resources.getBufferInfo(buffer).native).toBe(native);
+
+    // 已被 draw 引用后，0 长度写入不改变内容、不触发 COW，仍直接调用 queue。
+    const writesBefore = device.queueCalls.filter((call) => call.kind === 'writeBuffer').length;
+    resources.writeBuffer(buffer, new Uint8Array(0), 4);
+    expect(device.queueCalls.filter((call) => call.kind === 'writeBuffer')).toHaveLength(
+      writesBefore + 1,
+    );
+    expect(resources.getBufferInfo(buffer).native).toBe(native);
+
+    resources.endWriteTracking();
+    resources.writeBuffer(buffer, new Uint8Array([4, 4, 4, 4]), 0);
+    expect(resources.getBufferInfo(buffer).native).toBe(native);
+    expect(device.created.filter((record) => record.kind === 'buffer')).toHaveLength(1);
+    expect(device.destroyed).toHaveLength(0);
+  });
+
+  test('帧内写时复制上传失败：包装 INTERNAL、销毁失败的新 Buffer、保留旧原生与影子', () => {
+    const { device, resources } = setup();
+    const buffer = resources.createBuffer({ size: 8, usage: ['uniform'] });
+    resources.beginWriteTracking();
+    resources.writeBuffer(buffer, new Uint8Array([1, 1, 1, 1]), 0);
+    const native = resources.getBufferInfo(buffer).native;
+    device.failNext('write-buffer', new Error('upload failed'));
+    let caught: unknown;
+    try {
+      resources.writeBuffer(buffer, new Uint8Array([2, 2, 2, 2]), 0);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(EngineError);
+    expect((caught as EngineError).code).toBe('INTERNAL');
+    expect(resources.getBufferInfo(buffer).native).toBe(native);
+
+    const createdBuffers = device.created.filter((record) => record.kind === 'buffer');
+    expect(createdBuffers).toHaveLength(2);
+    expect(
+      device.destroyed.some(
+        (entry) => entry.kind === 'buffer' && entry.handle === createdBuffers[1]?.handle,
+      ),
+    ).toBe(true);
+
+    // 失败写入不污染影子：后续成功 COW 上传 [旧影子 + 新数据]。
+    resources.writeBuffer(buffer, new Uint8Array([3, 3, 3, 3]), 4);
+    const cowCall = device.queueCalls.filter((call) => call.kind === 'writeBuffer').at(-1);
+    expect(cowCall?.buffer).not.toBe(native);
+    expect([...(cowCall?.data as Uint8Array)]).toEqual([1, 1, 1, 1, 3, 3, 3, 3]);
+    resources.endWriteTracking();
+  });
+
   test('writeBuffer / 设备失败错误语义：非 EngineError 包装为 INTERNAL(cause)，EngineError 透传', () => {
     const { device, resources } = setup();
     const buffer = resources.createBuffer({ size: 8, usage: ['uniform'] });
@@ -703,17 +808,24 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
     expect(failed.resources.getTextureView(texture)).toBe(view);
   });
 
-  test('writeTexture 默认布局映射到 queue.writeTexture（texture / mipLevel / origin / dataLayout / size）', () => {
+  test('writeTexture 默认布局映射到 queue.writeTexture（texture / mipLevel / origin / dataLayout / size），并按行序归一化', () => {
     const { device, resources } = setup();
     const texture = resources.createTexture({ width: 2, height: 2, format: 'RGBA8' });
     const data = new Uint8Array(16);
+    for (let i = 0; i < data.length; i += 1) data[i] = i;
     resources.writeTexture(texture, data);
     expect(device.queueCalls).toHaveLength(1);
     const call = device.queueCalls[0];
     if (call?.kind !== 'writeTexture') throw new Error('unreachable');
     const textureHandle = device.lastCreated('texture')?.handle as WebGPUTexture;
     expect(call.destination).toEqual({ texture: textureHandle, mipLevel: 0, origin: [0, 0, 0] });
-    expect(call.data).toBe(data);
+    // ADR-0026：引擎第 0 行 = v=0；WebGPU 上传前翻转行序（数据是副本，不修改调用方数组）。
+    expect(call.data).not.toBe(data);
+    expect(Array.from(call.data as Uint8Array)).toEqual([
+      ...data.subarray(8, 16),
+      ...data.subarray(0, 8),
+    ]);
+    expect(Array.from(data)).toEqual(Array.from({ length: 16 }, (_, index) => index));
     expect(call.dataLayout).toEqual({ offset: 0, bytesPerRow: 8, rowsPerImage: 2 });
     expect(call.size).toEqual({ width: 2, height: 2, depthOrArrayLayers: 1 });
   });
@@ -727,6 +839,7 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
       mipmaps: true,
     });
     const data = new Uint8Array(12);
+    data.set([1, 2, 3, 4], 0);
     resources.writeTexture(texture, data, {
       mipLevel: 1,
       originX: 1,
@@ -740,10 +853,12 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
     expect(call.destination).toEqual({
       texture: device.lastCreated('texture')?.handle as WebGPUTexture,
       mipLevel: 1,
-      origin: [1, 0, 0],
+      // mip 1 为 2x2；height=1, originY=0 → 2 - (0 + 1) = 1（行序归一化镜像 origin.y）。
+      origin: [1, 1, 0],
     });
     expect(call.dataLayout).toEqual({ offset: 0, bytesPerRow: 4, rowsPerImage: 1 });
     expect(call.size).toEqual({ width: 1, height: 1, depthOrArrayLayers: 1 });
+    expect(Array.from(call.data as Uint8Array)).toEqual([1, 2, 3, 4]);
 
     // 8x4 RGBA8 的紧凑 bytesPerRow = 32（不是 256 的倍数）也能上传；
     // 规范明确 writeTexture 不对 bytesPerRow / dataLayout.offset 要求 256 字节对齐。
@@ -760,6 +875,51 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
     const r8Call = device.queueCalls[2];
     if (r8Call?.kind !== 'writeTexture') throw new Error('unreachable');
     expect(r8Call.dataLayout).toEqual({ offset: 0, bytesPerRow: 1, rowsPerImage: 2 });
+  });
+
+  test('writeTexture 行序归一化：按写入区域翻转行、镜像 origin.y、保留 bytesPerRow 行填充（ADR-0026）', () => {
+    const { device, resources } = setup();
+    const texture = resources.createTexture({ width: 4, height: 4, format: 'RGBA8' });
+    const handle = device.lastCreated('texture')?.handle as WebGPUTexture;
+    const data = new Uint8Array(24);
+    for (let i = 0; i < data.length; i += 1) data[i] = i;
+    // 写入区域 origin (1,1) 2x2，bytesPerRow=12（宽度 2*4=8 + 4 字节行填充）。
+    resources.writeTexture(texture, data, {
+      originX: 1,
+      originY: 1,
+      width: 2,
+      height: 2,
+      bytesPerRow: 12,
+    });
+    const call = device.queueCalls[0];
+    if (call?.kind !== 'writeTexture') throw new Error('unreachable');
+    expect(call.destination).toEqual({
+      texture: handle,
+      mipLevel: 0,
+      origin: [1, 1, 0], // 4 - (1 + 2) = 1
+    });
+    expect(call.dataLayout).toEqual({ offset: 0, bytesPerRow: 12, rowsPerImage: 2 });
+    expect(call.size).toEqual({ width: 2, height: 2, depthOrArrayLayers: 1 });
+    expect(Array.from(call.data as Uint8Array)).toEqual([
+      // 原第 2 行（data[12..19]）写到行步进的第一行，填充字节置 0。
+      12, 13, 14, 15, 16, 17, 18, 19, 0, 0, 0, 0,
+      // 原第 1 行（data[0..7]）写到第二行。
+      0, 1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0,
+    ]);
+
+    // 单行写入行序不变，但 origin.y 仍按 mipHeight - (originY + height) 镜像。
+    resources.writeTexture(texture, new Uint8Array([9, 8, 7, 6]), {
+      originX: 0,
+      originY: 1,
+      width: 1,
+      height: 1,
+      bytesPerRow: 4,
+    });
+    const single = device.queueCalls[1];
+    if (single?.kind !== 'writeTexture') throw new Error('unreachable');
+    expect(single.destination).toEqual({ texture: handle, mipLevel: 0, origin: [0, 2, 0] });
+    expect(single.dataLayout).toEqual({ offset: 0, bytesPerRow: 4, rowsPerImage: 1 });
+    expect(Array.from(single.data as Uint8Array)).toEqual([9, 8, 7, 6]);
   });
 
   test('writeTexture 校验数据长度 / 布局 / mip / sampleCount；失败不调用 queue', () => {
@@ -810,11 +970,18 @@ describe('G4b-1 — Texture、TextureView 缓存与 writeTexture（fake WebGPU�
     const { device, resources } = setup();
     const texture = resources.createTexture({ width: 2, height: 2, format: 'RGBA8' });
     const raw = new ArrayBuffer(20);
+    const full = new Uint8Array(raw);
+    for (let i = 0; i < full.length; i += 1) full[i] = i;
     const view = new Uint8Array(raw, 4, 16);
     resources.writeTexture(texture, view);
     const call = device.queueCalls[0];
     if (call?.kind !== 'writeTexture') throw new Error('unreachable');
-    expect(call.data).toBe(view);
+    // 只读取视图范围 [4, 20) 的字节，并按 2x2 行序翻转（副本不影响原视图）。
+    expect(call.data).not.toBe(view);
+    expect(Array.from(call.data as Uint8Array)).toEqual([
+      ...full.subarray(12, 20),
+      ...full.subarray(4, 12),
+    ]);
 
     const cause = new Error('device lost');
     device.failNext('write-texture', cause);

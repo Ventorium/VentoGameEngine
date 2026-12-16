@@ -11,7 +11,8 @@
  * 作为模块导入时暴露 `buildEngineShaders()`，供示例与测试复用同一套逻辑。
  */
 
-import { join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import {
   REPO_ROOT,
@@ -24,6 +25,58 @@ import {
 export const ENGINE_SHADER_SRC_DIR = join(REPO_ROOT, 'assets', 'shaders');
 /** 引擎着色器默认输出目录（`dist/` 已在 .gitignore 中）。 */
 export const ENGINE_SHADER_OUT_DIR = join(REPO_ROOT, 'dist', 'shaders');
+/** WebGPU 内部 mipmap blit WGSL 资产（与生成的 TS 字符串模块逐字节同步）。 */
+export const MIPMAP_BLIT_WGSL_ASSET = join(ENGINE_SHADER_SRC_DIR, 'mipmap-blit.wgsl');
+/** mipmap blit WGSL 字符串模块（生成物入库，测试保证与资产逐字节一致）。 */
+export const MIPMAP_BLIT_WGSL_MODULE = join(
+  REPO_ROOT,
+  'packages',
+  'graphics',
+  'src',
+  'webgpu',
+  'mipmap-blit-wgsl.ts',
+);
+
+/**
+ * 把 WGSL 源渲染成无依赖的 TS 字符串模块源码。
+ *
+ * 仅转义模板字符串必需的反斜杠 / 反引号 / `${`；WGSL 资产不得包含
+ * 手写逻辑外的其它转换，保证运行时 `MIPMAP_BLIT_WGSL === 资产文本`。
+ */
+export function renderMipmapBlitWgslModule(source: string): string {
+  const escaped = source
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${');
+  return [
+    '// Generated from assets/shaders/mipmap-blit.wgsl; do not edit. 同步测试见 tests/mipmap-blit-wgsl.test.ts.',
+    '// 重新生成：bun run tools/build-engine-shaders.ts --emit-mipmap-blit-module',
+    '//',
+    '// 无 import / 无第三方依赖；仅含 WGSL 字符串（供后续 WebGPUResources.writeTexture',
+    '// mipmap 生成集成使用）。',
+    `export const MIPMAP_BLIT_WGSL = \`${escaped}\`;`,
+    '',
+  ].join('\n');
+}
+
+/** 从 `assets/shaders/mipmap-blit.wgsl` 生成模块源码（不写文件）。 */
+export function generateMipmapBlitWgslModule(): string {
+  return renderMipmapBlitWgslModule(readFileSync(MIPMAP_BLIT_WGSL_ASSET, 'utf8'));
+}
+
+/**
+ * 把生成的模块写到 `outputPath`（默认更新仓库内模块；测试传临时路径）。
+ * 初始调用方显式请求才会写入，`buildEngineShaders` 从不自动写包源码。
+ */
+export function emitMipmapBlitWgslModule(
+  outputPath: string = MIPMAP_BLIT_WGSL_MODULE,
+): string {
+  const absolute = resolve(outputPath);
+  const source = generateMipmapBlitWgslModule();
+  mkdirSync(dirname(absolute), { recursive: true });
+  writeFileSync(absolute, source, 'utf8');
+  return absolute;
+}
 
 export interface BuildEngineShadersOptions {
   /** 输入 WGSL 目录（默认 `assets/shaders`）。 */
@@ -62,6 +115,7 @@ interface CliOptions {
   readonly outputDir: string;
   readonly verbose: boolean;
   readonly skipCargoBuild: boolean;
+  readonly emitMipmapBlitModule: boolean;
 }
 
 function parseCli(argv: readonly string[]): CliOptions | null {
@@ -69,19 +123,25 @@ function parseCli(argv: readonly string[]): CliOptions | null {
   let outputDir = ENGINE_SHADER_OUT_DIR;
   let verbose = true;
   let skipCargoBuild = false;
+  let emitMipmapBlitModule = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') {
       console.log(
         [
-          '用法: bun run tools/build-engine-shaders.ts [--src-dir <dir>] [--out-dir <dir>] [--quiet] [--skip-cargo]',
+          '用法: bun run tools/build-engine-shaders.ts [--src-dir <dir>] [--out-dir <dir>] [--quiet] [--skip-cargo] [--emit-mipmap-blit-module]',
           '',
           `默认输入: ${ENGINE_SHADER_SRC_DIR}`,
           `默认输出: ${ENGINE_SHADER_OUT_DIR}（dist/ 已被 gitignore）`,
           'WGSL 是唯一事实来源；GLSL ES 3.00 + meta 由 naga 构建期生成，禁止手写 GLSL。',
+          `--emit-mipmap-blit-module 仅更新 ${MIPMAP_BLIT_WGSL_MODULE}（不运行 naga，不写入其它包源码）。`,
         ].join('\n'),
       );
       return null;
+    }
+    if (arg === '--emit-mipmap-blit-module') {
+      emitMipmapBlitModule = true;
+      continue;
     }
     if (arg === '--src-dir') {
       const value = argv[++i];
@@ -109,19 +169,26 @@ function parseCli(argv: readonly string[]): CliOptions | null {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  return { inputDir, outputDir, verbose, skipCargoBuild };
+  return { inputDir, outputDir, verbose, skipCargoBuild, emitMipmapBlitModule };
 }
 
 if (import.meta.main) {
   try {
     const cli = parseCli(process.argv.slice(2));
     if (cli) {
-      await buildEngineShaders({
-        inputDir: cli.inputDir,
-        outputDir: cli.outputDir,
-        verbose: cli.verbose,
-        skipCargoBuild: cli.skipCargoBuild,
-      });
+      if (cli.emitMipmapBlitModule) {
+        const written = emitMipmapBlitWgslModule();
+        if (cli.verbose) {
+          console.log(`✓ mipmap-blit WGSL module generated: ${written}`);
+        }
+      } else {
+        await buildEngineShaders({
+          inputDir: cli.inputDir,
+          outputDir: cli.outputDir,
+          verbose: cli.verbose,
+          skipCargoBuild: cli.skipCargoBuild,
+        });
+      }
     }
   } catch (error) {
     console.error(`\n✗ engine shader build failed: ${(error as Error).message}`);

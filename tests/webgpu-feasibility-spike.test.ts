@@ -158,7 +158,10 @@ function validReportFixture(overrides: Partial<ReportFixture> = {}): ReportFixtu
     pageUrl: 'http://127.0.0.1:50000/',
     shaderAssets: {
       dir: '/repo/assets/shaders',
-      files: [{ name: 'sprite-batch.wgsl', bytes: 1319 }],
+      files: [
+        { name: 'mipmap-blit.wgsl', bytes: 4186 },
+        { name: 'sprite-batch.wgsl', bytes: 1319 },
+      ],
       allWgsl: true,
       spriteWgslBytes: 1319,
     },
@@ -192,6 +195,7 @@ describe('webgpu-feasibility files and dependencies', () => {
     expect(shaderFiles.length).toBeGreaterThan(0);
     expect(shaderFiles.every((name) => name.endsWith('.wgsl'))).toBe(true);
     expect(shaderFiles).toContain('sprite-batch.wgsl');
+    expect(shaderFiles).toContain('mipmap-blit.wgsl');
   });
 
   test('spike files add no third-party dependencies (import whitelist)', () => {
@@ -564,7 +568,9 @@ describe('webgpu-feasibility README evidence claims', () => {
       '2026-12-16',
       '90340',
       '1319',
+      '4186',
       'sprite-batch.wgsl',
+      'mipmap-blit.wgsl',
       'assets/shaders',
     ];
     for (const token of required) expect(readme).toContain(token);

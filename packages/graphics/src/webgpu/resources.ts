@@ -30,6 +30,25 @@
  * - WebGPU `queue.writeTexture` 没有 `bytesPerRow` 或 `offset` 的 256 字节对齐要求
  *   （规范明确注明与 `copyBufferToTexture` 不同）；本层直接映射共享
  *   `resolveTextureWriteLayout` 的结果；
+ * - **帧内 `writeBuffer` 写时复制（ADR-0026）**：WebGPU `queue.writeBuffer` 是队列时间线
+ *   操作，先于同帧 `queue.submit` 的命令缓冲执行；WebGL2 `bufferSubData` 则位于命令流
+ *   顺序中。若同一 Buffer 在打开帧内被多次写入（例如 SpriteBatch 在同 Pass 多次写顶点 /
+ *   UBO），直接 `queue.writeBuffer` 会让所有 draw 都看到最后一次写入。资源层在打开帧内
+ *   跟踪已被 draw 引用的 Buffer：写一个已使用 Buffer 时改为分配新原生 Buffer、上传 CPU
+ *   影子副本（旧内容 + 新数据）并替换记录，使先前编码的 draw 保留旧 Buffer 内容、后续
+ *   draw 使用新 Buffer；旧原生 Buffer 在帧结束（submit / abort）后释放。未打开帧、或尚未
+ *   被 draw 引用的 Buffer 写入仍直接 `queue.writeBuffer`（行为 / 调用与既有测试一致）。
+ *   写时复制需维护 CPU 影子副本（不改变 layout / 校验 / 对齐语义）；`writeTexture` 在
+ *   打开帧内的同类时间线问题尚未做写时复制，属已知限制（纹理上传应尽量在 beginFrame
+ *   之前完成；后续实现 staging / copyBufferToTexture 时补齐）；
+ * - **纹理行序 / V 方向归一化（ADR-0026）**：引擎 `writeTexture` 契约沿用 WebGL2
+ *   语义——数据第 0 行对应纹理坐标 v=0（v 向上，数据第 H-1 行为 v 最高处）；WebGPU
+ *   物理纹理第 0 行在顶部（v=0 顶部），若原样上传，WGSL 采样 v 的方向会与 WebGL2 相反。
+ *   因此本层在 `queue.writeTexture` 前按写入区域（`mipHeight` / `originY` / `height`）
+ *   翻转数据行序，并把目标 `origin.y` 映射为 `mipHeight - (originY + height)`；与
+ *   `SpriteBatch` 的 WGSL 变体 UV 翻转（`v' = 1 - v`）及 clip.y 翻转配套后，上传纹理
+ *   与 RenderTarget colorTexture 采样在两个后端一致。调用方无需自行翻转，也不改变
+ *   引擎层 `writeTexture` 的布局校验 / 字节长度语义；
  * - `mipmaps: true` 会创建完整的 `mipLevelCount`，但自动生成 mip 链需要命令编码 /
  *   渲染通道，本切片**不生成** mip 数据（待 G4b-2 实现，不声称已支持）；
  * - 深度状态：WebGL2 在 `depthTest: false` 时不进行深度测试且不写深度（无论
@@ -94,7 +113,7 @@ import type {
 } from '../api/resources';
 import type { DepthFormat, PixelFormat, SampleCount } from '../api/render-target';
 import { resolveRenderTargetDescriptor } from '../api/render-target';
-import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
+import { asByteView, byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-write';
 import {
   BUFFER_USAGES,
   SHADER_STAGES,
@@ -186,9 +205,14 @@ type ResourceKind =
 
 interface BufferResource {
   readonly kind: 'buffer';
-  readonly native: WebGPUBuffer;
+  /** 帧内写时复制（ADR-0026）可替换为新原生 Buffer；句柄保持不变。 */
+  native: WebGPUBuffer;
   readonly size: number;
   readonly usage: readonly BufferUsage[];
+  /** 4 字节对齐的实际上传 / 原生分配尺寸（>= size，仅尾部 padding 1–3 字节）。 */
+  readonly uploadSize: number;
+  /** 懒分配的 CPU 影子副本（首次成功 writeBuffer 后维护），供帧内写时复制上传完整内容。 */
+  shadow: Uint8Array | null;
 }
 
 interface TextureResource {
@@ -462,6 +486,13 @@ export interface WebGPUTargetDepthTextureDescriptor {
  * 不实现 `GraphicsDevice`（无 beginFrame / draw / readPixels / RenderTarget）；G4b-2 的
  * `WebGPUDevice` 将复用本层并实现帧状态机与 Pass 编码。
  */
+/** 取得 writeTexture 数据的字节视图（保留 ArrayBufferView 的 byteOffset / byteLength）。 */
+function bytesOfBufferSource(data: ArrayBuffer | ArrayBufferView): Uint8Array {
+  const view = asByteView(data);
+  if (view instanceof Uint8Array) return view;
+  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+}
+
 export class WebGPUResources {
   readonly caps: GraphicsCapabilities;
   readonly limits: GraphicsLimits;
@@ -471,6 +502,12 @@ export class WebGPUResources {
   private readonly resources = new Map<number, ResourceRecord>();
   private readonly storageBufferOffsetAlignment: number;
   private readonly maxStorageBufferBindingSize: number;
+  /** 打开帧跟踪：仅在 WebGPUDevice.beginFrame → submit / abortFrame 之间为 true。 */
+  private frameOpen = false;
+  /** 当前打开帧中已被 draw（顶点 / 索引 / bind group）引用的 Buffer 句柄。 */
+  private readonly frameUsedBuffers = new Set<BufferHandle>();
+  /** 帧内写时复制替换下来的旧原生 Buffer，在帧结束（submit / abort）后释放。 */
+  private readonly retiredBuffers: WebGPUBuffer[] = [];
 
   constructor(device: WebGPUDeviceLike, options: WebGPUResourcesOptions = {}) {
     const platformCaps = probeWebGPUPlatformCapabilities(device);
@@ -515,6 +552,48 @@ export class WebGPUResources {
     return this.resources.has(handle as number);
   }
 
+  // ── 帧内写时复制跟踪（WebGPUDevice beginFrame / submit / abortFrame 调用） ──
+
+  /** 打开一帧：清空上一帧的 Buffer 引用集合（上一帧的旧原生已在 endWriteTracking 释放）。 */
+  beginWriteTracking(): void {
+    this.frameOpen = true;
+    this.frameUsedBuffers.clear();
+  }
+
+  /** 结束一帧（submit 成功或 abortFrame）：清理引用集合并释放被替换的旧原生 Buffer。 */
+  endWriteTracking(): void {
+    this.frameOpen = false;
+    this.frameUsedBuffers.clear();
+    this.releaseRetiredBuffers();
+  }
+
+  private markBufferUsed(handle: BufferHandle): void {
+    if (this.frameOpen) this.frameUsedBuffers.add(handle);
+  }
+
+  private releaseRetiredBuffers(): void {
+    const retired = this.retiredBuffers.splice(0, this.retiredBuffers.length);
+    for (const native of retired) {
+      const destroyNative = native.destroy;
+      if (typeof destroyNative !== 'function') continue;
+      try {
+        destroyNative.call(native);
+      } catch {
+        // 旧原生 Buffer 仅用于当前 / 先前已编码的帧，释放失败不覆盖主流程。
+      }
+    }
+  }
+
+  private destroyNativeBufferBestEffort(native: WebGPUBuffer): void {
+    const destroyNative = native.destroy;
+    if (typeof destroyNative !== 'function') return;
+    try {
+      destroyNative.call(native);
+    } catch {
+      // 写时复制失败回滚时的 best-effort 清理。
+    }
+  }
+
   // ── 资源创建 ─────────────────────────────────────────
 
   createBuffer(desc: BufferDesc): BufferHandle {
@@ -536,6 +615,8 @@ export class WebGPUResources {
       native,
       size: desc.size,
       usage: [...desc.usage],
+      uploadSize: Math.ceil(desc.size / 4) * 4,
+      shadow: null,
     }) as BufferHandle;
   }
 
@@ -1052,10 +1133,53 @@ export class WebGPUResources {
       `writeBuffer.data 字节数 ${byteLength} 不是 WebGPU 要求的 4 的倍数`,
       'WebGPU queue.writeBuffer 要求写入字节数为 4 的倍数；补齐数据或整块写入',
     );
+    if (this.frameOpen && byteLength > 0 && this.frameUsedBuffers.has(handle)) {
+      this.writeBufferWithCopyOnWrite(buffer, bytesOfBufferSource(data), offsetBytes);
+      return;
+    }
     const payload: WebGPUBufferSource = data;
     this.invokeDeviceVoid('queue.writeBuffer', () => {
       this.device.queue.writeBuffer(buffer.native, offsetBytes, payload);
     });
+    if (byteLength > 0) this.applyShadowWrite(buffer, bytesOfBufferSource(data), offsetBytes);
+  }
+
+  /**
+   * 帧内写时复制（ADR-0026）：为已被 draw 引用的 Buffer 分配同尺寸 / 同 usage 的新原生
+   * Buffer，上传「旧影子 + 本次写入」的完整内容并替换记录；先前已编码的 draw 保留旧
+   * 原生 Buffer，后续 draw 通过 resolveBindGroupForDraw / getBufferInfo 取到新原生。
+   */
+  private writeBufferWithCopyOnWrite(
+    buffer: BufferResource,
+    bytes: Uint8Array,
+    offsetBytes: number,
+  ): void {
+    const nextShadow = new Uint8Array(buffer.uploadSize);
+    if (buffer.shadow !== null) nextShadow.set(buffer.shadow);
+    nextShadow.set(bytes, offsetBytes);
+    const descriptor: WebGPUBufferDescriptor = {
+      size: buffer.uploadSize,
+      usage: bufferUsageFlags(buffer.usage),
+    };
+    const native = this.invokeDevice('createBuffer', () => this.device.createBuffer(descriptor));
+    try {
+      const payload: WebGPUBufferSource = nextShadow;
+      this.invokeDeviceVoid('queue.writeBuffer', () => {
+        this.device.queue.writeBuffer(native, 0, payload);
+      });
+    } catch (error) {
+      this.destroyNativeBufferBestEffort(native);
+      throw error;
+    }
+    const previous = buffer.native;
+    buffer.native = native;
+    buffer.shadow = nextShadow;
+    this.retiredBuffers.push(previous);
+  }
+
+  private applyShadowWrite(buffer: BufferResource, bytes: Uint8Array, offsetBytes: number): void {
+    if (buffer.shadow === null) buffer.shadow = new Uint8Array(buffer.uploadSize);
+    buffer.shadow.set(bytes, offsetBytes);
   }
 
   writeTexture(
@@ -1080,10 +1204,28 @@ export class WebGPUResources {
       `writeTexture.data 长度 ${byteLength} 不足，至少需要 ${layout.requiredBytes} 字节`,
       '按 bytesPerRow 与 height 计算数据大小，或减小写入区域',
     );
+    // ADR-0026：引擎 writeTexture 数据第 0 行 = v=0（WebGL2 物理布局）；WebGPU 物理
+    // 第 0 行在顶部，这里按写入区域翻转行序并镜像 origin.y，使引擎层数据→v 的映射与
+    // WebGL2 一致（配合 SpriteBatch WGSL 变体的 v'=1-v 与 clip.y 翻转）。
+    const sourceBytes = bytesOfBufferSource(data);
+    const rowBytes = layout.width * layout.bytesPerPixel;
+    const payloadBytes = new Uint8Array(layout.bytesPerRow * layout.height);
+    for (let row = 0; row < layout.height; row += 1) {
+      const targetRow = layout.height - 1 - row;
+      const sourceStart = row * layout.bytesPerRow;
+      payloadBytes.set(
+        sourceBytes.subarray(sourceStart, sourceStart + rowBytes),
+        targetRow * layout.bytesPerRow,
+      );
+    }
     const destination: WebGPUTextureCopyDestination = {
       texture: texture.native,
       mipLevel: layout.mipLevel,
-      origin: [layout.originX, layout.originY, 0],
+      origin: [
+        layout.originX,
+        layout.mipHeight - (layout.originY + layout.height),
+        0,
+      ],
     };
     // WebGPU writeTexture 无 bytesPerRow / offset 的 256 字节对齐要求（与
     // copyBufferToTexture 不同）；共享布局已保证整像素行步进与数据长度。
@@ -1097,7 +1239,7 @@ export class WebGPUResources {
       height: layout.height,
       depthOrArrayLayers: 1,
     };
-    const payload: WebGPUBufferSource = data;
+    const payload: WebGPUBufferSource = payloadBytes;
     this.invokeDeviceVoid('queue.writeTexture', () => {
       this.device.queue.writeTexture(destination, payload, dataLayout, size);
     });
@@ -1171,6 +1313,7 @@ export class WebGPUResources {
   /** 读取 Buffer 元数据（draw 容量校验与原生绑定使用）。 */
   getBufferInfo(handle: BufferHandle): WebGPUBufferInfo {
     const buffer = this.getResource(handle, 'buffer');
+    this.markBufferUsed(handle);
     return { native: buffer.native, size: buffer.size, usage: buffer.usage };
   }
 
@@ -1200,6 +1343,7 @@ export class WebGPUResources {
       switch (record.kind) {
         case 'buffer': {
           const buffer = this.getResource(record.handle, 'buffer');
+          this.markBufferUsed(record.handle);
           entries.push({
             binding,
             resource: {
@@ -1213,13 +1357,13 @@ export class WebGPUResources {
         }
         case 'texture': {
           const view = this.getTextureView(record.handle);
-          entries.push({ binding, resource: { textureView: view } });
+          entries.push({ binding, resource: view });
           signature.push(view);
           break;
         }
         case 'sampler': {
           const sampler = this.getResource(record.handle, 'sampler');
-          entries.push({ binding, resource: { sampler: sampler.native } });
+          entries.push({ binding, resource: sampler.native });
           signature.push(sampler.native);
           break;
         }
@@ -1587,7 +1731,7 @@ export class WebGPUResources {
         const view = this.getTextureView(textureHandle);
         return {
           record: { kind: 'texture', entryKind: 'texture', handle: textureHandle },
-          resource: { textureView: view },
+          resource: view,
           signature: view,
         };
       }
@@ -1607,7 +1751,7 @@ export class WebGPUResources {
         const view = this.getTextureView(textureHandle);
         return {
           record: { kind: 'texture', entryKind: 'storage-texture', handle: textureHandle },
-          resource: { textureView: view },
+          resource: view,
           signature: view,
         };
       }
@@ -1621,7 +1765,7 @@ export class WebGPUResources {
         const sampler = this.getResource(samplerHandle, 'sampler');
         return {
           record: { kind: 'sampler', entryKind: 'sampler', handle: samplerHandle },
-          resource: { sampler: sampler.native },
+          resource: sampler.native,
           signature: sampler.native,
         };
       }

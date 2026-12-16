@@ -10,6 +10,9 @@
  *   submit / present / abortFrame 后清空缓存；可选屏幕深度纹理延迟创建并随尺寸同步；
  * - 帧状态机（ADR-0017）：beginFrame / submit / present / abortFrame；submit 时
  *   finish + queue.submit；abort 不提交；
+ * - 帧内 Buffer 写时复制（ADR-0026）：`beginFrame` 开启资源层跟踪，`submit` / `abortFrame`
+ *   结束并释放被替换的旧原生 Buffer，使 `writeBuffer` 在 WebGL2 命令流语义下保持一致
+ *   （WebGPU `queue.writeBuffer` 是队列时间线操作，不能用它在本帧内按 draw 顺序区分多次写入）；
  * - 像素回读（ADR-0020 / ADR-0025）：同步 `readPixels` 固定 `CAPABILITY_UNAVAILABLE`
  *   （WebGPU 没有合法的同步等待路径，hint 指向 `readPixelsAsync` / `captureScreenshotAsync`）；
  *   异步 `readPixelsAsync` 走 `copyTextureToBuffer` + staging Buffer（`MAP_READ | COPY_DST`）
@@ -493,6 +496,7 @@ export class WebGPUDevice implements GraphicsDevice {
     }
     const encoder = new WebGPUFrameEncoder(this.frameHost);
     this.pendingEncoder = encoder;
+    this.resources.beginWriteTracking();
     return encoder;
   }
 
@@ -506,6 +510,8 @@ export class WebGPUDevice implements GraphicsDevice {
     this.pendingEncoder.complete();
     this.pendingEncoder = null;
     this.frameAwaitingPresent = true;
+    // 命令已提交：结束帧内 Buffer 写时复制跟踪并释放被替换的旧原生 Buffer。
+    this.resources.endWriteTracking();
     // 命令已提交，交换链当前纹理缓存失效；下一帧重新向 provider 获取。
     this.screenFrameTexture = null;
   }
@@ -541,6 +547,7 @@ export class WebGPUDevice implements GraphicsDevice {
     }
     this.pendingEncoder.discard();
     this.pendingEncoder = null;
+    this.resources.endWriteTracking();
     this.screenFrameTexture = null;
   }
 

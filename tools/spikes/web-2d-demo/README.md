@@ -197,8 +197,9 @@ B 切换纹理另起 run，末尾 A 与前面 A 非相邻再起 run → `batches
 ## 3. 前置条件
 
 - Bun（实测 1.4.5）
-- cargo 与构建期 naga 编译器（`tools/build-engine-shaders.ts` 每次运行都现场把 sprite-batch WGSL
-  编译到临时目录的 `shaders/`；**不读取 `dist/`**，无 `cargo` 时会在 stderr 给出明确提示）
+- cargo 与构建期 naga 编译器（`tools/build-engine-shaders.ts` 每次运行都现场把 `assets/shaders/`
+  下全部 WGSL（含 `sprite-batch.wgsl` 与 `mipmap-blit.wgsl`）编译到临时目录的 `shaders/`；
+  页面只消费 `sprite-batch` 产物；**不读取 `dist/`**，无 `cargo` 时会在 stderr 给出明确提示）
 - 本机 Chromium / Chrome（自动探测 `/Applications/Google Chrome.app/...`、Chromium、Edge、
   Playwright 缓存与 PATH；也可用 `CHROME_PATH=/abs/path` 显式指定）
 - 可选 `CHROME_FLAGS="--use-angle=swiftshader --enable-unsafe-swiftshader"` 切换软件渲染（如果 Metal

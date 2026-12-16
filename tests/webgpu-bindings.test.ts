@@ -930,8 +930,8 @@ describe('G4b-1 — BindGroup（fake WebGPU，证据等级 1）', () => {
           binding: 0,
           resource: { buffer: bufferHandle, offset: 256, size: 256 },
         },
-        { binding: 1, resource: { textureView: view } },
-        { binding: 2, resource: { sampler: samplerHandle } },
+        { binding: 1, resource: view },
+        { binding: 2, resource: samplerHandle },
       ],
     });
     expect(device.createdOf('texture-view')).toHaveLength(1);
@@ -947,7 +947,7 @@ describe('G4b-1 — BindGroup（fake WebGPU，证据等级 1）', () => {
     });
     const secondRecord = device.lastCreated('bind-group');
     const secondDescriptor = secondRecord?.descriptor as {
-      entries: { binding: number; resource: Record<string, unknown> }[];
+      entries: { binding: number; resource: unknown }[];
     };
     expect(
       Object.prototype.hasOwnProperty.call(secondRecord?.descriptor as object, 'label'),
@@ -957,7 +957,7 @@ describe('G4b-1 — BindGroup（fake WebGPU，证据等级 1）', () => {
       offset: 0,
       size: 512,
     });
-    expect(secondDescriptor.entries[1]?.resource).toEqual({ textureView: view });
+    expect(secondDescriptor.entries[1]?.resource).toBe(view);
     expect(device.createdOf('texture-view')).toHaveLength(1);
     expect(resources.hasResource(second)).toBe(true);
   });
@@ -1304,7 +1304,7 @@ describe('G4b-1 — BindGroup（fake WebGPU，证据等级 1）', () => {
       entries: [{ binding: 0, buffer: configuredBuffer, offsetBytes: 128, sizeBytes: 256 }],
     });
     const descriptor = configured.device.lastCreated('bind-group')?.descriptor as {
-      entries: { resource: Record<string, unknown> }[];
+      entries: { resource: unknown }[];
     };
     expect(descriptor.entries[0]?.resource).toEqual({
       buffer: configured.device.lastCreated('buffer')?.handle,
@@ -1434,11 +1434,9 @@ describe('G4b-1 — BindGroup（fake WebGPU，证据等级 1）', () => {
       entries: [{ binding: 0, texture: storageTexture }],
     });
     const descriptor = storage.device.lastCreated('bind-group')?.descriptor as {
-      entries: { resource: Record<string, unknown> }[];
+      entries: { resource: unknown }[];
     };
-    expect(descriptor.entries[0]?.resource).toEqual({
-      textureView: storage.resources.getTextureView(storageTexture),
-    });
+    expect(descriptor.entries[0]?.resource).toBe(storage.resources.getTextureView(storageTexture));
     expect(storage.device.createdOf('texture-view')).toHaveLength(1);
   });
 

@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { EngineError } from '../packages/core/src/index';
 import {
   NullGraphicsDevice,
+  WebGPUDevice,
   type PassEncoder,
   type ShaderBindingMeta,
   type ShaderDesc,
@@ -29,12 +30,14 @@ import {
 import {
   OrthographicCamera2D,
   SpriteBatch,
+  computeSpriteQuad,
   spriteBatchShaderFromGenerated,
   spriteBatchShaderFromWgsl,
   type SpriteBatchShader,
   type SpriteBatchWgslShaderOptions,
 } from '../packages/renderer-2d/src/index';
 import { REPO_ROOT } from '../tools/build-shaders';
+import { FakeWebGPUDevice, FakeWebGPUScreenProvider } from './fixtures/webgpu-fake-device';
 
 const VERTEX_BINDINGS: ShaderBindingMeta = {
   uniformBlocks: [
@@ -392,5 +395,85 @@ describe('SpriteBatch 着色器语言传递（默认 GLSL ES 3.00 与 WGSL）', 
     expect(code).not.toMatch(/#version\b/);
     expect(code).not.toMatch(/\bfrom\s+['"]node:/);
     expect(code).not.toMatch(/(?:backend|Backend)\s*===?\s*['"`]/);
+  });
+});
+
+describe('SpriteBatch WGSL 坐标 / UV 约定（ADR-0026）', () => {
+  test('WGSL 变体：UBO clip.y 行翻转（等价 naga GL Y flip）、顶点 UV 应用 v=1-v、GL 路径 computeSpriteQuad 不变', () => {
+    const camera = new OrthographicCamera2D({ viewportWidth: 320, viewportHeight: 180 });
+    const baseMatrix = camera.getViewProjectionMatrix();
+    const expectedUbo = new Float32Array(baseMatrix);
+    expectedUbo[1] = -expectedUbo[1]!;
+    expectedUbo[5] = -expectedUbo[5]!;
+    expectedUbo[9] = -expectedUbo[9]!;
+    expectedUbo[13] = -expectedUbo[13]!;
+
+    const fake = new FakeWebGPUDevice();
+    const screen = new FakeWebGPUScreenProvider({ device: fake, width: 320, height: 180 });
+    const gpu = new WebGPUDevice(fake, { screen });
+    const texture = gpu.createTexture({
+      label: 'wgsl-uv-convention',
+      width: 4,
+      height: 4,
+      format: 'RGBA8',
+      usage: ['sampled'],
+    });
+    const shader = spriteBatchShaderFromWgsl(WGSL_SOURCE, {
+      vertexBindings: VERTEX_BINDINGS,
+      fragmentBindings: FRAGMENT_BINDINGS,
+    });
+    const batch = new SpriteBatch(gpu, { shader });
+    const sprite = {
+      texture,
+      x: 10,
+      y: 20,
+      width: 30,
+      height: 40,
+      uvRect: { u0: 0.25, v0: 0.125, u1: 0.75, v1: 0.875 },
+    };
+    // 公开辅助函数仍返回引擎 UV 约定（GL 路径不变）：TL=(u0,v1) / BR=(u1,v0)。
+    const engineQuad = computeSpriteQuad(sprite);
+    expect(Array.from(engineQuad.subarray(2, 4))).toEqual([0.25, 0.875]);
+    expect(Array.from(engineQuad.subarray(18, 20))).toEqual([0.75, 0.125]);
+
+    batch.add(sprite);
+    const encoder = gpu.beginFrame();
+    const pass = encoder.beginPass({ targets: [gpu.getScreenRenderTarget().id] });
+    const stats = batch.render(pass, camera);
+    encoder.endPass();
+    gpu.submit(encoder);
+    gpu.present();
+    expect(stats).toEqual({ sprites: 1, batches: 1, drawCalls: 1, vertices: 4, indices: 6 });
+
+    const writes = fake.queueCalls.filter(
+      (call): call is Extract<(typeof fake.queueCalls)[number], { kind: 'writeBuffer' }> =>
+        call.kind === 'writeBuffer',
+    );
+    const uboWrite = writes.find((call) => {
+      const data = call.data as ArrayBufferView;
+      return data.byteLength === 64;
+    });
+    const vertexWrite = writes.find((call) => {
+      const data = call.data as ArrayBufferView;
+      return data.byteLength === 4 * 32;
+    });
+    expect(uboWrite).toBeDefined();
+    expect(vertexWrite).toBeDefined();
+    expect(Array.from(uboWrite!.data as Float32Array)).toEqual(Array.from(expectedUbo));
+    // 确认与相机原始矩阵不同（GL 路径仍写原始矩阵，见 fake GL 测试）。
+    expect(Array.from(uboWrite!.data as Float32Array)).not.toEqual(Array.from(baseMatrix));
+    expect(Array.from(vertexWrite!.data as Float32Array)).toEqual([
+      // TL：x, y, u0, 1 - v1, tint
+      10, 20, 0.25, 0.125, 1, 1, 1, 1,
+      // TR：u1, 1 - v1
+      40, 20, 0.75, 0.125, 1, 1, 1, 1,
+      // BR：u1, 1 - v0
+      40, 60, 0.75, 0.875, 1, 1, 1, 1,
+      // BL：u0, 1 - v0
+      10, 60, 0.25, 0.875, 1, 1, 1, 1,
+    ]);
+
+    batch.dispose();
+    gpu.destroy(texture);
   });
 });

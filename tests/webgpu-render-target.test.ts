@@ -211,7 +211,7 @@ describe('G4b-2a — 离屏 RenderTarget 创建映射（fake WebGPU，证据等�
     expect(groupRecord?.descriptor).toEqual({
       label: 'sample-target',
       layout: fake.lastCreated('bind-group-layout')?.handle,
-      entries: [{ binding: 0, resource: { textureView: colorView } }],
+      entries: [{ binding: 0, resource: colorView }],
     });
     expect(typeof group).toBe('number');
 
@@ -505,9 +505,9 @@ describe('G4b-2a — RenderTarget resize / destroy 生命周期（fake WebGPU，
       entries: [{ binding: 0, texture: colorTexture }],
     });
     const firstGroupDescriptor = fake.createdOf('bind-group')[0]?.descriptor as {
-      entries: { resource: { textureView: unknown } }[];
+      entries: { resource: unknown }[];
     };
-    const firstView = firstGroupDescriptor.entries[0]?.resource.textureView;
+    const firstView = firstGroupDescriptor.entries[0]?.resource;
     expect(firstView).toBe(fake.createdOf('texture-view')[0]?.handle);
 
     target.resize(16, 16);
@@ -516,9 +516,9 @@ describe('G4b-2a — RenderTarget resize / destroy 生命周期（fake WebGPU，
       entries: [{ binding: 0, texture: colorTexture }],
     });
     const secondGroupDescriptor = fake.createdOf('bind-group')[1]?.descriptor as {
-      entries: { resource: { textureView: unknown } }[];
+      entries: { resource: unknown }[];
     };
-    const newView = secondGroupDescriptor.entries[0]?.resource.textureView;
+    const newView = secondGroupDescriptor.entries[0]?.resource;
     expect(newView).toBe(fake.createdOf('texture-view')[1]?.handle);
     expect(newView).not.toBe(firstView);
   });

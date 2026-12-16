@@ -346,15 +346,17 @@ export interface WebGPUBufferBinding {
 }
 
 /**
- * BindGroup entry 的资源（`GPUBindingResource` 的结构判别联合子集）。
+ * BindGroup entry 的资源（`GPUBindingResource` 的 DOM-free 子集）。
  *
- * buffer 分支对应 WebGPU 的 `GPUBufferBinding`；`sampler` / `textureView` 分支以显式字段
- * 承载资源，便于 DOM-free 边界上的类型判别。
+ * 与真实 WebGPU 一致：buffer 分支为 `GPUBufferBinding`（`{ buffer, offset?, size? }`），
+ * sampler / textureView 分支直接是 opaque 句柄（`WebGPUSampler` / `WebGPUTextureView`），
+ * 不再包一层 `{ sampler }` / `{ textureView }` 字典——真实 `GPUDevice.createBindGroup`
+ * 只接受裸 `GPUSampler` / `GPUTextureView` 对象（ADR-0026）。
  */
 export type WebGPUBindingResource =
   | WebGPUBufferBinding
-  | { readonly sampler: WebGPUSampler }
-  | { readonly textureView: WebGPUTextureView };
+  | WebGPUSampler
+  | WebGPUTextureView;
 
 /** `GPUBindGroupEntry`。 */
 export interface WebGPUBindGroupEntry {

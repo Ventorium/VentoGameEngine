@@ -41,8 +41,10 @@ WebGPU 驱动下能否编译、建管线、绘制并读回像素，为后续 Web
   `maxTextureDimension1D: 8192`、`maxTextureDimension3D: 2048`
 - 方法存在性：`pushErrorScope` / `popErrorScope` 存在且可用；`createRenderPipelineAsync` 存在且成功；
   `device.lost` Promise 存在；`uncapturederror` 监听可挂载
-- 构建：`assets/shaders` 仅含 `sprite-batch.wgsl`（1319 bytes），Bun.build IIFE 注入
-  `__VENTO_SPRITE_WGSL__`，bundle `page.js` **90340 bytes**
+- 构建：`assets/shaders` 含 2 个 `.wgsl`：`sprite-batch.wgsl`（1319 bytes）与
+  `mipmap-blit.wgsl`（4186 bytes；P1 WebGPU mipmap 生成准备，本 spike 不注入、不参与页面编译）；
+  Bun.build IIFE 仍只注入 `sprite-batch.wgsl` 为 `__VENTO_SPRITE_WGSL__`，bundle `page.js`
+  **90340 bytes**
 - 诊断：页面无 console 异常、无未捕获异常、`uncapturedErrors: []`、`deviceLost: null`、清理 17 个资源 0 错误
 - 退出码：**0**（`ok: true`）
 
@@ -161,8 +163,9 @@ WebGPU 驱动下能否编译、建管线、绘制并读回像素，为后续 Web
 
 零第三方依赖：driver 仅用 Node 内置模块 + Bun 内置 WebSocket/fetch 直连 Chrome DevTools Protocol
 （`--remote-debugging-port=0`），不使用 Playwright / Puppeteer；不新增 `package.json`，不修改根配置、
-生产 packages、docs、assets 或既有 spike/tests。页面不手写 GLSL、不做运行时 WGSL→GLSL 转译：WGSL
-唯一来源是 `assets/shaders/sprite-batch.wgsl`（driver 读取并在构建期以 JSON 字符串 define 注入）。
+生产 packages、docs、assets 或既有 spike/tests。页面不手写 GLSL、不做运行时 WGSL→GLSL 转译：本 spike
+注入的 WGSL 唯一来源是 `assets/shaders/sprite-batch.wgsl`（driver 读取并在构建期以 JSON 字符串 define
+注入；`assets/shaders` 中的 `mipmap-blit.wgsl` 仅计入 `shaderAssets` 资产列表与 `allWgsl` 校验）。
 
 ## 2. 前置条件
 
@@ -258,7 +261,7 @@ blend/UV 约定；`page.pixels` 保存关键像素样本；`page.diagnostics` �
 
 - 运行命令：`bun run tools/spikes/webgpu-feasibility/run.ts --json --out /tmp/webgpu-feasibility-report.json`
 - 进程退出码：`0`；`ok: true`；checks **38/38 PASS**（required 15/15）；`browser.version: "Google Chrome 159.0.8154.59"`；
-  `bundleBytes: 90340`；`shaderAssets: {files:[{name:"sprite-batch.wgsl", bytes:1319}], allWgsl:true}`
+  `bundleBytes: 90340`；`shaderAssets: {files:[{name:"mipmap-blit.wgsl", bytes:4186},{name:"sprite-batch.wgsl", bytes:1319}], allWgsl:true, spriteWgslBytes:1319}`
 - `--json` 自检：`bun run tools/spikes/webgpu-feasibility/check-json.ts` → `json ok (ok=true, exit=0)`
 - canvas `rgba8unorm` / `bgra8unorm`：configure 均无 error；读回 topLeft/center/bottomRight 分别
   `[64,128,191,255]` / `[191,128,64,255]`；当前纹理 64×32、format 与配置一致

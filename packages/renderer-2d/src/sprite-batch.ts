@@ -65,21 +65,30 @@ const DISPOSED_HINT = 'SpriteBatch 已 dispose；重新创建 SpriteBatch，或�
 export interface SpriteUvRect {
   /** 左边界纹理坐标。 */
   readonly u0: number;
-  /** 底边纹理坐标（WebGL2 约定 v 向上）。 */
+  /** 底边纹理坐标（引擎 UV 约定 v 向上；WGSL 变体在渲染器内部按着色器约定适配）。 */
   readonly v0: number;
   /** 右边界纹理坐标。 */
   readonly u1: number;
-  /** 顶边纹理坐标。 */
+  /** 顶边纹理坐标（引擎 UV 约定 v 向上；WGSL 变体在渲染器内部按着色器约定适配）。 */
   readonly v1: number;
 }
 
 /**
  * 一个 Sprite 描述（ADR-0022 §2）。
  *
- * 四边形顶点顺序：左上 → 右上 → 右下 → 左下，UV 分别为
+ * 四边形顶点顺序：左上 → 右上 → 右下 → 左下，引擎 UV 分别为
  * `(u0, v1)` / `(u1, v1)` / `(u1, v0)` / `(u0, v0)`。
  * `originX/originY` 缺省 0,0（左上角为锚点）；`tint` 缺省 `[1,1,1,1]`；
  * `uvRect` 缺省 `{ u0: 0, v0: 0, u1: 1, v1: 1 }`。
+ *
+ * 跨后端 UV / 坐标约定（ADR-0026）：`uvRect` 始终用引擎 UV 空间（v 向上）表达，
+ * 调用方上传纹理数据时按 `writeTexture` 契约（数据第 0 行对应 v=0）准备即可。
+ * GLSL ES 3.00 变体（naga 构建期产物）内置 `gl_Position.y` 翻转、使用 GL 物理纹理
+ * 布局；WGSL 变体由原生 WebGPU 设备直接执行，`SpriteBatch` 在写 UBO 时翻转
+ * clip.y 行（等价 naga 的 Y 翻转），并在顶点 UV 上应用 `v' = 1 - v`；WebGPU 后端
+ * `writeTexture` 同时按行序归一化上传数据，使上传纹理与 RenderTarget colorTexture
+ * 采样在两个后端逐像素一致。该适配只取决于 `shader.language` 与后端纹理上传约定，
+ * 不按设备后端名分支。
  */
 export interface Sprite {
   readonly texture: TextureHandle;
@@ -105,6 +114,12 @@ export interface Sprite {
  * WGSL 源码（同一份模块源码可同时用于两个 stage），阶段入口由
  * `vertexEntryPoint` / `fragmentEntryPoint` 指定。渲染器不按后端名分支，只把
  * `language` 原样传给设备（语言是否被当前设备支持由设备按 `caps.shaderLanguage` 判定）。
+ *
+ * 约定差异（ADR-0026）绑定在着色器变体上，而不是设备后端名：
+ * - `'glsl-es-300'`：naga 生成的 GLSL 已包含 `gl_Position.y` 翻转与 WebGPU→GL 的
+ *   Z 映射；顶点 UV 保持 `(u0,v1)/(u1,v1)/(u1,v0)/(u0,v0)`，UBO 写入相机原始矩阵；
+ * - `'wgsl'`：WGSL 源不含 GL 坐标调整；`SpriteBatch` 写 UBO 时翻转 clip.y 行，
+ *   顶点 UV 写为 `1 - v`（与 WebGPU 后端 `writeTexture` 行序归一化配套）。
  */
 export interface SpriteBatchShader {
   readonly vertexCode: string;
@@ -347,7 +362,13 @@ function normalizeSprite(sprite: Sprite): NormalizedSprite {
   };
 }
 
-function buildSpriteQuad(sprite: NormalizedSprite): Float32Array {
+/**
+ * 顶点 UV 约定：`'gl'` 使用引擎 UV 原值（v 向上，GL 物理布局）；`'wgsl'` 使用
+ * `v' = 1 - v` 采样（WGSL 变体 + WebGPU 后端的纹理行序归一化）。
+ */
+type SpriteQuadUvConvention = 'gl' | 'wgsl';
+
+function buildSpriteQuad(sprite: NormalizedSprite, uvConvention: SpriteQuadUvConvention): Float32Array {
   const c = Math.cos(sprite.rotation);
   const s = Math.sin(sprite.rotation);
   const left = -sprite.originX * sprite.width;
@@ -355,12 +376,15 @@ function buildSpriteQuad(sprite: NormalizedSprite): Float32Array {
   const top = -sprite.originY * sprite.height;
   const bottom = (1 - sprite.originY) * sprite.height;
   const { u0, v0, u1, v1 } = sprite.uvRect;
+  const wgsl = uvConvention === 'wgsl';
+  const topV = wgsl ? 1 - v1 : v1;
+  const bottomV = wgsl ? 1 - v0 : v0;
   // 四边形顶点顺序：TL → TR → BR → BL（ADR-0022 §2）。
   const corners: readonly (readonly [number, number, number, number])[] = [
-    [left, top, u0, v1],
-    [right, top, u1, v1],
-    [right, bottom, u1, v0],
-    [left, bottom, u0, v0],
+    [left, top, u0, topV],
+    [right, top, u1, topV],
+    [right, bottom, u1, bottomV],
+    [left, bottom, u0, bottomV],
   ];
   const [r, g, b, a] = sprite.tint;
   const out = new Float32Array(SPRITE_QUAD_FLOATS);
@@ -392,7 +416,23 @@ function buildSpriteQuad(sprite: NormalizedSprite): Float32Array {
  * 非法参数抛 `EngineError('INVALID_ARGUMENT')`（带 hint），不静默 clamp。
  */
 export function computeSpriteQuad(sprite: Sprite): Float32Array {
-  return buildSpriteQuad(normalizeSprite(sprite));
+  return buildSpriteQuad(normalizeSprite(sprite), 'gl');
+}
+
+/**
+ * 翻转 view-projection 矩阵的 clip.y 行（m[1], m[5], m[9], m[13]）。
+ *
+ * 等价于 naga 为 GLSL ES 3.00 生成的 `gl_Position.y = -gl_Position.y`；用于原生
+ * WGSL 变体（WebGPU NDC y=+1 为屏幕顶部，而相机矩阵按 GL 约定输出 clip.y=-1 为顶部）。
+ * 返回新数组，不修改相机矩阵。
+ */
+function flipClipY(matrix: Float32Array): Float32Array {
+  const out = new Float32Array(matrix);
+  out[1] = -out[1]!;
+  out[5] = -out[5]!;
+  out[9] = -out[9]!;
+  out[13] = -out[13]!;
+  return out;
 }
 
 /**
@@ -514,6 +554,8 @@ export class SpriteBatch {
   private readonly device: GraphicsDevice;
   private readonly label: string;
   private readonly maxSpritesPerDraw: number;
+  private readonly uvConvention: SpriteQuadUvConvention;
+  private readonly flipsClipY: boolean;
   private readonly vertexShader: ShaderHandle;
   private readonly fragmentShader: ShaderHandle;
   private readonly layout: BindGroupLayoutHandle;
@@ -608,6 +650,8 @@ export class SpriteBatch {
     this.device = device;
     this.label = label;
     this.maxSpritesPerDraw = maxSpritesPerDraw;
+    this.uvConvention = shaderLanguage === 'wgsl' ? 'wgsl' : 'gl';
+    this.flipsClipY = shaderLanguage === 'wgsl';
     this.vertexScratch = new Float32Array(maxSpritesPerDraw * SPRITE_QUAD_FLOATS);
 
     const colorFormat = raw['colorFormat'] as PixelFormat | undefined;
@@ -740,7 +784,7 @@ export class SpriteBatch {
   add(sprite: Sprite): this {
     this.assertNotDisposed('add');
     const normalized = normalizeSprite(sprite);
-    const quad = buildSpriteQuad(normalized);
+    const quad = buildSpriteQuad(normalized, this.uvConvention);
     this.pending.push({ texture: normalized.texture, quad });
     return this;
   }
@@ -750,7 +794,7 @@ export class SpriteBatch {
    *
    * - 校验未 dispose 且 camera 是 `OrthographicCamera2D` 实例；
    * - pending 为空：不写 GPU、不发命令，返回全零统计；
-   * - 写一次 UBO（相机 viewProjection）；按相邻同纹理 run 分组，按 `maxSpritesPerDraw` 拆块；
+   * - 写一次 UBO（相机 viewProjection；`wgsl` 变体翻转 clip.y 行）；按相邻同纹理 run 分组，按 `maxSpritesPerDraw` 拆块；
    *   每块写顶点（从 offset 0 开始）、取/建该纹理 BindGroup（缓存）、依次
    *   setPipeline / setVertexBuffer(0) / setIndexBuffer(uint32) / setBindGroup(0) / drawIndexed；
    * - 不设置 viewport / scissor（由 Pass 控制）；不吞掉设备抛出的资源失效错误。
@@ -786,7 +830,11 @@ export class SpriteBatch {
       // 按提交顺序分组连续同纹理 run；不重排非相邻同纹理（保持 2D 叠放顺序）。
       const runs = buildTextureRuns(pending);
       batches = runs.length;
-      this.device.writeBuffer(this.uniformBuffer, camera.getViewProjectionMatrix());
+      const viewProjection = camera.getViewProjectionMatrix();
+      this.device.writeBuffer(
+        this.uniformBuffer,
+        this.flipsClipY ? flipClipY(viewProjection) : viewProjection,
+      );
 
       for (const run of runs) {
         const runLength = run.end - run.start;

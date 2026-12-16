@@ -767,6 +767,42 @@ describe('G4b-2a — PassEncoder：管线 / BindGroup / 缓冲区 / viewport / s
     expect(passCallsFor(fake, pass, 'draw')[0]?.args).toEqual([3, 1, 0, 0]);
   });
 
+  test('帧内写时复制（ADR-0026）：同一 Pass 内 draw 后再次 writeBuffer 顶点 Buffer，后续 draw 绑定新原生 Buffer、先前 draw 保留旧引用，submit 后释放旧原生', () => {
+    const { fake, gpu, target, group, pipeline, vertexBuffer } = setupBasicDraw();
+    const encoder = gpu.beginFrame();
+    const pass = encoder.beginPass({ targets: [target.id] });
+    gpu.writeBuffer(vertexBuffer, new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]));
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.draw(3);
+    // 第一次 draw 已引用该顶点 Buffer；帧内再次写入必须走写时复制。
+    gpu.writeBuffer(vertexBuffer, new Float32Array([9, 9, 9, 9, 10, 10, 10, 10]));
+    pass.draw(3);
+    encoder.endPass();
+
+    const vertexCalls = passCallsFor(fake, pass, 'setVertexBuffer');
+    expect(vertexCalls).toHaveLength(2);
+    const createdBuffers = fake.createdOf('buffer');
+    const oldNative = createdBuffers[0]?.handle;
+    const newNative = createdBuffers.at(-1)?.handle;
+    expect(oldNative).toBeDefined();
+    expect(newNative).toBeDefined();
+    expect(newNative).not.toBe(oldNative);
+    expect(vertexCalls[0]?.args).toEqual([0, oldNative, 0]);
+    expect(vertexCalls[1]?.args).toEqual([0, newNative, 0]);
+
+    // 旧原生在 submit 前仍被本帧引用；submit 结束帧跟踪后释放。
+    expect(
+      fake.destroyed.some((entry) => entry.kind === 'buffer' && entry.handle === oldNative),
+    ).toBe(false);
+    gpu.submit(encoder);
+    expect(
+      fake.destroyed.some((entry) => entry.kind === 'buffer' && entry.handle === oldNative),
+    ).toBe(true);
+    gpu.present();
+  });
+
   test('setPipeline 校验：未知 / 已销毁 → NOT_FOUND；错误类型 → INVALID_ARGUMENT；布局不兼容保留旧管线；兼容切换生效', () => {
     const { fake, gpu, target, layout, group, pipeline } = setupBasicDraw();
     const pipeline2 = createPipeline(gpu, { bindGroupLayouts: [layout] });
@@ -1569,12 +1605,12 @@ describe('G4b-2a — draw 时 BindGroup 解析 / 目标 resize 重建 / 资源�
     expect(rebuilt?.descriptor).toMatchObject({
       layout: fake.createdOf('bind-group-layout')[0]?.handle,
       entries: [
-        { binding: 0, resource: { textureView: newView } },
-        { binding: 1, resource: { sampler: fake.createdOf('sampler')[0]?.handle } },
+        { binding: 0, resource: newView },
+        { binding: 1, resource: fake.createdOf('sampler')[0]?.handle },
       ],
     });
     expect(rebuilt?.descriptor).not.toMatchObject({
-      entries: [{ binding: 0, resource: { textureView: oldView } }],
+      entries: [{ binding: 0, resource: oldView }],
     });
     const setGroupCalls = passCallsFor(fake, pass, 'setBindGroup');
     expect(setGroupCalls).toHaveLength(1);
