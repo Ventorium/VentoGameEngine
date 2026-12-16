@@ -996,8 +996,13 @@ describe('SpriteBatch（fake GL / WebGL2GraphicsDevice，证据等级 1）', () 
     const arrayBufferBinds = callsOf(gl, 'bindBuffer')
       .filter((call) => call.args[0] === ARRAY_BUFFER)
       .map((call) => call.args[1]);
-    expect(arrayBufferBinds).toContain(uboHandle);
     expect(arrayBufferBinds).toContain(vertexHandle);
+    expect(arrayBufferBinds).not.toContain(uboHandle);
+    expect(arrayBufferBinds).not.toContain(indexHandle);
+    const uniformBufferBinds = callsOf(gl, 'bindBuffer')
+      .filter((call) => call.args[0] === UNIFORM_BUFFER)
+      .map((call) => call.args[1]);
+    expect(uniformBufferBinds).toContain(uboHandle);
 
     // drawElements：2 次，索引数 12 / 6，uint32，offset 0，三角形。
     const draws = callsOf(gl, 'drawElements');

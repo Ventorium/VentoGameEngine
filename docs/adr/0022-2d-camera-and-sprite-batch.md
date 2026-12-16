@@ -30,7 +30,7 @@ P1 要求最小可运行 2D Runtime（Sprite + Sprite Batch + 正交 Camera + �
     screenX = viewportWidth / 2 + viewX * zoom
     screenY = viewportHeight / 2 + viewY * zoom
     ```
-  - `getViewProjectionMatrix(): Float32Array` 返回 16 个 float 的**列主序** mat4，直接作为 WGSL `mat4x4<f32>`；映射满足 `clip.x = viewX * zoom * 2 / viewportWidth`、`clip.y = -viewY * zoom * 2 / viewportHeight`（`clip.y = -1` 为屏幕顶部，与 naga 生成 GLSL 的坐标约定及既有像素 spike 一致）、`clip.w = 1`、`clip.z = 0`。
+  - `getViewProjectionMatrix(): Float32Array` 返回 16 个 float 的**列主序** mat4，直接作为 WGSL `mat4x4<f32>`；映射满足 `clip.x = viewX * zoom * 2 / viewportWidth`、`clip.y = viewY * zoom * 2 / viewportHeight`（即 `clip.x = 2 * screenX / viewportWidth - 1`、`clip.y = 2 * screenY / viewportHeight - 1`，屏幕左上为 `(-1,-1)`；naga 31.0.1 生成的 GLSL 会把 `gl_Position.y` 再取反，使屏幕顶部落到 WebGL 的 NDC `+1`，与 `readPixels` 左上原点行序一致）、`clip.w = 1`、`clip.z = 0`。**2026-12-16 更正**：初版误写为 `-viewY`，真实浏览器像素验证发现世界 Y 与屏幕 Y 上下颠倒；已连同 `tests/renderer-2d-camera.test.ts` 修正，真实浏览器回归由 `tools/spikes/web-2d-demo` 覆盖。
   - `worldToScreen(x, y)` / `screenToWorld(x, y)` 按上式互逆；`getVisibleBounds()` 返回视口四角反变换后的世界 AABB `{ minX, minY, maxX, maxY }`（含旋转）。
   - `resize(width, height)` 更新视口尺寸；非法参数（非正、非有限）由 `INVALID_ARGUMENT` 拒绝，不静默钳制。
 - **Sprite**：

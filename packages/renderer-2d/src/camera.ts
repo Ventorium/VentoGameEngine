@@ -241,6 +241,7 @@ export class OrthographicCamera2D {
    *
    * 列主序索引：`clip.x = m[0]*x + m[4]*y + m[8]*z + m[12]`、
    * `clip.y = m[1]*x + m[5]*y + m[9]*z + m[13]`、`clip.w = m[15] = 1`、`clip.z = 0`。
+   * `clip` 是 naga 生成 GLSL 翻转前的约定：屏幕左上 = (-1,-1)，右下 = (+1,+1)。
    */
   getViewProjectionMatrix(): Float32Array {
     const width = this.viewportWidthValue;
@@ -255,17 +256,19 @@ export class OrthographicCamera2D {
     const sy = (2 * zoom) / height;
 
     // viewX = c*dx + s*dy；viewY = -s*dx + c*dy
+    // 投影约定（与 naga 生成 GLSL 的 Y 翻转匹配）：clip.x = 2*screenX/W - 1，
+    // clip.y = 2*screenY/H - 1（屏幕左上为 (-1,-1)，右下为 (+1,+1)）。
     // clip.x = sx * viewX = sx*c*x + sx*s*y - sx*(c*px + s*py)
-    // clip.y = -sy * viewY = sy*s*x - sy*c*y + sy*(c*py - s*px)
+    // clip.y = +sy * viewY = -sy*s*x + sy*c*y + sy*(s*px - c*py)
     const m = new Float32Array(16);
     // column 0
     m[0] = sx * c;
-    m[1] = sy * s;
+    m[1] = -sy * s;
     m[2] = 0;
     m[3] = 0;
     // column 1
     m[4] = sx * s;
-    m[5] = -sy * c;
+    m[5] = sy * c;
     m[6] = 0;
     m[7] = 0;
     // column 2
@@ -275,7 +278,7 @@ export class OrthographicCamera2D {
     m[11] = 0;
     // column 3 (translation)
     m[12] = -sx * (c * px + s * py);
-    m[13] = sy * (c * py - s * px);
+    m[13] = sy * (s * px - c * py);
     m[14] = 0;
     m[15] = 1;
     return m;

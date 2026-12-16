@@ -1,8 +1,8 @@
 # VentoGame 文档索引
 
-> 文档版本：0.18.0 ｜ 更新日期：2026-12-16
+> 文档版本：0.19.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（G2d/G3 最小切片、Sprite / Sprite Batch、正交 Camera、基础输入、微信小游戏 bundler spike 已完成；下一步 WebGPU 后端 L0 / 双后端 golden image / PC Web + 手机 H5 Demo）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1 进行中（G2d/G3 最小切片、Sprite / Sprite Batch、正交 Camera、基础输入、微信小游戏 bundler spike、WebGPU 边界与能力探测（G4a）、PC Web 2D Demo 真实浏览器 27/27 通过已完成；下一步 WebGPU 完整后端（G4b）/ 双后端 golden image / 手机 H5 真机验证）**，详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -57,6 +57,7 @@
 | [0021](adr/0021-rendergraph-transient-targets.md) | **RenderGraph 与 TransientTargetPool 集成：临时目标声明与帧内生命周期** | 已生效（2026-12-16） |
 | [0022](adr/0022-2d-camera-and-sprite-batch.md) | **2D 渲染基础：正交相机与 Sprite Batch 契约** | 已生效（2026-12-16） |
 | [0023](adr/0023-input-platform-and-state.md) | **输入抽象：Platform Input 事件流与 Runtime InputState** | 已生效（2026-12-16） |
+| [0024](adr/0024-webgpu-context-boundary-and-probe.md) | **WebGPU 上下文注入边界与 L0 能力/限制探测（G4a）** | 已生效（2026-12-16） |
 
 ## 文档状态标记
 
@@ -105,7 +106,8 @@ docs/
 │   ├── 0020-l0-pixel-readback-and-screenshot.md
 │   ├── 0021-rendergraph-transient-targets.md
 │   ├── 0022-2d-camera-and-sprite-batch.md
-│   └── 0023-input-platform-and-state.md
+│   ├── 0023-input-platform-and-state.md
+│   └── 0024-webgpu-context-boundary-and-probe.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

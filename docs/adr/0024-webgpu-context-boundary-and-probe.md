@@ -1,0 +1,76 @@
+# ADR-0024 — WebGPU 上下文注入边界与 L0 能力/限制探测（G4a）
+
+> 状态：已生效 ｜ 日期：2026-12-16
+> 关联：[ADR-0007](0007-unified-renderer-multi-backend.md)、[ADR-0008](0008-wgsl-single-source.md)、[ADR-0016](0016-shader-stage-variants.md)、[ADR-0019](0019-renderer-l0-draw-contract.md)、[ADR-0023](0023-input-platform-and-state.md)
+> 影响文档：[architecture/00-overview.md](../architecture/00-overview.md)、[architecture/02-platform-adapter.md](../architecture/02-platform-adapter.md)、[architecture/07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[roadmap.md](../roadmap.md)、[platform/wechat-minigame.md](../platform/wechat-minigame.md)
+
+## 背景
+
+WebGPU 是首选后端，但 `packages/graphics` 目前只有 WebGL2 与 Null 实现。`packages/graphics` 必须保持 DOM-free（与 WebGL2 的 `WebGL2Context` 同一边界原则），真实 `GPUDevice` 由 Platform Adapter / 上层适配后注入；同时微信小游戏 WebGPU 存在 **仅 WGSL、无 MRT、无异步管线编译、无 timestampWrites、无 popErrorScope、单 device、必须先 context.configure、同 Canvas 不能与 WebGL 共存** 等平台约束（ADR-0007 §5、AGENTS §6.1）。因此在实现完整 WebGPU 设备前，需要先固定结构化 WebGPU 边界、平台能力探测规则与 L0 已实现 profile，避免把特定宿主能力硬编码进渲染器。
+
+## 决策
+
+### 1. DOM-free WebGPU 边界（`packages/graphics/src/webgpu/`）
+
+- 新增 `webgpu/context.ts`：定义与 WebGPU API **同名、同参数语义**的最小结构化接口与 opaque 句柄类型（`GPUBuffer` / `GPUTexture` / `GPUSampler` / `GPUShaderModule` / `GPUBindGroupLayout` / `GPUBindGroup` / `GPURenderPipeline` / `GPUCommandEncoder` / `GPURenderPassEncoder` 等对应本地 `WebGPU*Handle` 类型），不引用 DOM lib 的 WebGPU 全局类型、不访问 `navigator.gpu` / `document` / `window`。
+- 设备边界接收一个 `WebGPUDeviceLike`（平台原生 `GPUDevice` 结构兼容子集）：
+  - `features`：可查询集合（支持 `has` 或字符串数组），用于 `timestamp-query` 等可选 feature 探测；
+  - `limits`：平台限制数值；
+  - `queue`：`writeBuffer` / `writeTexture` / `submit`；
+  - 资源与管线 / BindGroup / CommandEncoder / RenderPassEncoder 创建方法（同步 `create*` 与 `createRenderPipelineAsync` 可选）；
+  - `pushErrorScope` / `popErrorScope` 可选（用于如实探测 `errorScope`）。
+- 真实 WebGPU `GPUDevice` 只在 Platform Adapter / 浏览器胶水层转换成该边界；`packages/graphics` 不接触 WebGPU 全局对象。BrowserPlatform 的 `GraphicsContextLike { kind: 'webgpu', raw }` 只作为 raw 入口，不声明它是 `WebGPUDeviceLike`。
+- 约束与 WebGL2 一致：不按后端名写分支；不在边界内调用 `getError` 式全局错误轮询；所有失败必须抛出/返回显式错误。
+
+### 2. 能力探测
+
+- `probeWebGPUPlatformCapabilities(deviceLike)` 返回 **WebGPU 平台事实**（`GraphicsCapabilities`）：
+  - L0 三项 `uniformBuffer` / `instancing` / `nonPowerOfTwoMipmap`：WebGPU 核心规范基线为 true（但需在设备创建成功后才探测）。
+  - `floatRenderTarget`：按 WebGPU 能力与设备 features 判定（`rgba16float` 可渲染性的平台事实；不因引擎尚未实现而误报 false，实现与否由求交处理）。
+  - `depthTextureSampling`：WebGPU 深度纹理可采样的平台事实；`msaa`：WebGPU 支持 `sampleCount = 4` 时为 4，否则 1；`mrt`：`limits.maxColorAttachments` 映射到 1..4（微信 WebGPU 不支持 MRT 时必须如实为 1，不得假定 ≥2）。
+  - L2 与其它：`compute` / `storageBuffer` / `storageTexture` / `indirectDraw` 按 WebGPU 规范基线；`timestampQuery` 仅当 features 含 `timestamp-query`；`asyncPipelineCompile` 仅当边界设备提供异步管线编译且平台未被标记缺失；`errorScope` 仅当设备提供 push/popErrorScope 且非禁用；`shaderLanguage` 仅包含 `'wgsl'`（WebGPU 不支持运行 GLSL ES 3.00）；`extensions` 为空（L3 注册表未建立）。
+  - 探测必须在设备已通过 `context.configure` 且可创建资源后进行；探测前设备不可用则抛 `INVALID_STATE` / 由上层处理，不返回伪造能力。
+- `probeWebGPUPlatformLimits(deviceLike)` 返回平台 limits 映射（至少覆盖引擎 `GraphicsLimits` 字段：`maxTextureDimension2D`、`maxVertexAttributes`、`maxVertexBuffers`、`maxBindGroups`、`maxColorAttachments`、`maxTextureImageUnits`（对应 `maxSampledTexturesPerShaderStage` 的保守值）、`maxVertexBufferArrayStride`、`maxUniformBufferBindings`（对应 `maxUniformBuffersPerShaderStage` / 总绑定数保守映射）、`maxUniformBlockSize`（`maxUniformBufferBindingSize`）、`uniformBufferOffsetAlignment`（`minUniformBufferOffsetAlignment`）、`maxBufferSize`（`limits.maxBufferSize` 与引擎上限取 min）等），缺失字段按规范最小值回退并记录来源；不得用 WebGL2 数值冒充 WebGPU limits。
+- `resolveWebGPUDeviceCapabilities(platform, implemented = WEBGPU_L0_IMPLEMENTED_CAPABILITIES)` 与 `resolveWebGPUDeviceLimits(platform, implemented = WEBGPU_L0_IMPLEMENTED_LIMITS_PROFILE)` 与 WebGL2 同一“平台事实 ∩ 已实现 profile”原则：
+  - 当前 `WEBGPU_L0_IMPLEMENTED_CAPABILITIES` 只声明 L0 已实现能力（`uniformBuffer` / `instancing` / `nonPowerOfTwoMipmap` true，其余 L1+ false、`msaa: 1`、`mrt: 1`、`shaderLanguage: ['wgsl']`、`extensions: []`），设备 `caps` 永不声称尚未实现的 L1+ 能力。
+  - L0 implemented limits profile 与 WebGL2 对称，明确只承诺 L0 所需数值；平台更低时取平台值（不虚报）。
+- 证据等级：fake WebGPU 夹具（`tests/fixtures/webgpu-fake-device.ts`）单测只证明探测映射、求交与错误处理（等级 1）；真实 `navigator.gpu` / 微信 WebGPU 的接受度、limits 与设备创建仍须真实浏览器 / 真机验证（G4b+）。
+
+### 3. 本切片边界（G4a）与后续（G4b）
+
+- **G4a 本切片**：边界接口、常量（如需要）、能力/限制探测与求交、L0 implemented profile、fake WebGPU 夹具、单测与静态边界测试。**不实现** `WebGPUDevice`（`GraphicsDevice` 的 WebGPU 后端）、资源创建、管线、BindGroup、命令编码、帧状态机、WGSL 管线验证或真实 WebGPU 像素验证；这些属后续 G4b，必须按 ADR-0016/0017/0018/0019/0020 的同一 L0 契约逐步实现，不得跳过测试。
+- WebGPU 后端实现时：
+  - WGSL 直接使用 `assets/shaders` / `tests/fixtures/shaders` 的 WGSL 源（WGSL 是唯一事实来源，ADR-0008）；GLSL 变体不携带进 WebGPU 路径；运行期不做 WGSL→GLSL/GLSL→WGSL 转译。
+  - 不假定 MRT / 异步管线编译 / `timestampWrites` / `popErrorScope`；能力以设备 `caps` 为准，在 RenderGraph 层降级并上报 `GRAPHICS_FEATURE_DEGRADED`。
+  - 同 Canvas 不能同时 WebGPU / WebGL2：后端降级必须重建上下文并重新创建全部 GPU 资源（ADR-0007 §4、02 §2.1）。
+  - 微信 WebGPU 设备必须先 `context.configure` 才能创建资源；真实适配由小游戏 Platform Adapter 负责，`packages/graphics` 只接收已配置好的 `WebGPUDeviceLike`。
+- 真实浏览器 / 真机 WebGPU 验证在 G4b 及之后单独提交证据；本切片不得把 fake WebGPU 或 WebGL2 结果写成 WebGPU 通过。
+
+## 理由
+
+- 与 WebGL2 的 `WebGL2Context` + fake GL + probe 路径保持对称，先固定能力事实与已实现 profile，避免 WebGPU 后端实现时把平台特性与引擎实现混在一起。
+- 单列 `shaderLanguage = ['wgsl']` 与 L2 探测，直接对应微信 WebGPU 的平台限制与 `get_capabilities` 契约。
+- 明确 G4a / G4b 边界，保证每个垂直切片可验证、可回滚，且不会用“能创建 WebGPU 设备”冒充后端完成。
+
+## 后果
+
+### 正面
+
+- WebGPU 后端开工前拥有 DOM-free 注入边界、能力/限制探测、求交与 fake 测试基线。
+- 后端实现阶段可直接复用 `deriveFeatureLevel`、`WEBGPU_L0_IMPLEMENTED_*` 与既有 RenderGraph 降级逻辑。
+
+### 负面 / 代价
+
+- WebGPU API 面较大，边界接口需要随 G4b 资源/管线/命令编码逐步扩展；过早固定的细节可能调整，因此本 ADR 只固定结构与探测原则，具体方法签名随实现补充。
+- 平台探测依赖宿主 `GPUDevice` 如实报告；异常/缺失的 limits 字段需要保守回退，可能在低端设备上低估能力（由真实设备验证校准）。
+
+### 约束
+
+- 禁止在 `packages/graphics` 中引用 `GPUDevice` / `GPUAdapter` / `navigator.gpu` / `WebGPU` DOM 全局类型。
+- 禁止假定 WebGPU 一定有 MRT / 异步管线编译 / timestamp query / errorScope。
+- 禁止在 G4a 声称 WebGPU 后端、draw 或像素验证已完成。
+- 禁止在 WebGPU 路径携带 GLSL 变体或运行期翻译着色器。
+
+## 实现状态
+
+- 2026-12-16：契约定稿，随 G4a 落地：`packages/graphics/src/webgpu/context.ts`、`capabilities.ts`、`formats.ts`（如需要）、`tests/fixtures/webgpu-fake-device.ts`、`tests/webgpu-probe.test.ts`；`GraphicsDevice` WebGPU 后端与真实浏览器/真机验证属 G4b+。

@@ -62,7 +62,7 @@ function expectMatrixMatchesWorldToScreen(camera: OrthographicCamera2D): void {
     const screen = camera.worldToScreen(x, y);
     const clip = applyMatrix(matrix, x, y);
     const expectedClipX = ((screen.x - camera.viewportWidth / 2) * 2) / camera.viewportWidth;
-    const expectedClipY = (-(screen.y - camera.viewportHeight / 2) * 2) / camera.viewportHeight;
+    const expectedClipY = ((screen.y - camera.viewportHeight / 2) * 2) / camera.viewportHeight;
     expectClose(clip.x, expectedClipX, Math.max(1e-4, Math.abs(expectedClipX) * 1e-4));
     expectClose(clip.y, expectedClipY, Math.max(1e-4, Math.abs(expectedClipY) * 1e-4));
     expectClose(clip.z, 0, 1e-6);
@@ -91,9 +91,9 @@ describe('OrthographicCamera2D', () => {
     const matrix = camera.getViewProjectionMatrix();
     const expected = [
       0.04, 0, 0, 0,
-      0, -0.08, 0, 0,
+      0, 0.08, 0, 0,
       0, 0, 0, 0,
-      -0.4, 1.6, 0, 1,
+      -0.4, -1.6, 0, 1,
     ];
     expect(matrix).toHaveLength(16);
     for (let i = 0; i < expected.length; i += 1) {

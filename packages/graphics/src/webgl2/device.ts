@@ -102,6 +102,7 @@ import { byteLengthOfView, resolveTextureWriteLayout } from '../api/texture-writ
 import {
   ARRAY_BUFFER,
   COLOR_ATTACHMENT0,
+  ELEMENT_ARRAY_BUFFER,
   COMPILE_STATUS,
   FRAMEBUFFER,
   FRAMEBUFFER_COMPLETE,
@@ -118,6 +119,7 @@ import {
   TEXTURE_WRAP_S,
   TEXTURE_WRAP_T,
   UNIFORM_BLOCK_DATA_SIZE,
+  UNIFORM_BUFFER,
   UNPACK_ALIGNMENT,
   UNPACK_ROW_LENGTH,
   UNSIGNED_BYTE,
@@ -188,9 +190,38 @@ type ResourceKind =
   | 'bind-group-layout'
   | 'bind-group';
 
+export type WebGL2BufferBindingTarget = 'vertex' | 'index' | 'uniform';
+
+const BUFFER_TARGET_ORDER: readonly WebGL2BufferBindingTarget[] = ['vertex', 'index', 'uniform'];
+
+/**
+ * WebGL 2 规范限制：一个 WebGLBuffer 只能绑定到一个目标（ARRAY_BUFFER /
+ * ELEMENT_ARRAY_BUFFER / UNIFORM_BUFFER）一次，之后再绑定到其它目标会触发
+ * INVALID_OPERATION（0x502）。因此引擎的 Buffer 句柄按 usage 背后的实际 GL
+ * 绑定目标各自持有一份 GL buffer；写入时同步更新全部副本，绘制/绑定时使用
+ * 对应目标的副本。usage 仅含 copy-* / storage 时按 ARRAY_BUFFER 兜底分配。
+ */
+export function resolveWebGL2BufferTargets(
+  usage: readonly BufferUsage[],
+): readonly WebGL2BufferBindingTarget[] {
+  const targets = BUFFER_TARGET_ORDER.filter((target) => usage.includes(target));
+  return targets.length > 0 ? targets : ['vertex'];
+}
+
+function bufferTargetToGL(target: WebGL2BufferBindingTarget): number {
+  switch (target) {
+    case 'vertex':
+      return ARRAY_BUFFER;
+    case 'index':
+      return ELEMENT_ARRAY_BUFFER;
+    case 'uniform':
+      return UNIFORM_BUFFER;
+  }
+}
+
 interface BufferResource {
   readonly kind: 'buffer';
-  readonly glBuffer: GLBuffer;
+  readonly glBuffers: Readonly<Partial<Record<WebGL2BufferBindingTarget, GLBuffer>>>;
   readonly size: number;
   readonly usage: readonly BufferUsage[];
 }
@@ -412,13 +443,26 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       `Buffer 大小 ${desc.size} 超过上限 ${this.limits.maxBufferSize}`,
       '拆分 Buffer 或降低大小',
     );
-    const glBuffer = this.requireGLObject(this.gl.createBuffer(), 'createBuffer');
-    this.gl.bindBuffer(ARRAY_BUFFER, glBuffer);
-    // BufferDesc 的 usage 是引擎用途标记；GL 的 usage hint 对引擎语义无影响，统一 STATIC_DRAW。
-    this.gl.bufferData(ARRAY_BUFFER, desc.size, STATIC_DRAW);
+    const targets = resolveWebGL2BufferTargets(desc.usage);
+    const glBuffers: Partial<Record<WebGL2BufferBindingTarget, GLBuffer>> = {};
+    const created: GLBuffer[] = [];
+    try {
+      for (const target of targets) {
+        const glBuffer = this.requireGLObject(this.gl.createBuffer(), 'createBuffer');
+        created.push(glBuffer);
+        const glTarget = bufferTargetToGL(target);
+        this.gl.bindBuffer(glTarget, glBuffer);
+        // BufferDesc 的 usage 是引擎用途标记；GL 的 usage hint 对引擎语义无影响，统一 STATIC_DRAW。
+        this.gl.bufferData(glTarget, desc.size, STATIC_DRAW);
+        glBuffers[target] = glBuffer;
+      }
+    } catch (error) {
+      for (const glBuffer of created) this.gl.deleteBuffer(glBuffer);
+      throw error;
+    }
     return this.allocate({
       kind: 'buffer',
-      glBuffer,
+      glBuffers,
       size: desc.size,
       usage: [...desc.usage],
     }) as BufferHandle;
@@ -860,8 +904,13 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       `writeBuffer 越界：offset ${offsetBytes} + ${byteLength} 字节超过 buffer.size ${buffer.size}`,
       '缩小写入范围或创建更大的 Buffer',
     );
-    this.gl.bindBuffer(ARRAY_BUFFER, buffer.glBuffer);
-    this.gl.bufferSubData(ARRAY_BUFFER, offsetBytes, data);
+    for (const target of BUFFER_TARGET_ORDER) {
+      const glBuffer = buffer.glBuffers[target];
+      if (glBuffer === undefined) continue;
+      const glTarget = bufferTargetToGL(target);
+      this.gl.bindBuffer(glTarget, glBuffer);
+      this.gl.bufferSubData(glTarget, offsetBytes, data);
+    }
   }
 
   writeTexture(
@@ -945,7 +994,10 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     if (this.contextIsLost()) return;
     switch (resource.kind) {
       case 'buffer':
-        this.gl.deleteBuffer(resource.glBuffer);
+        for (const target of BUFFER_TARGET_ORDER) {
+          const glBuffer = resource.glBuffers[target];
+          if (glBuffer !== undefined) this.gl.deleteBuffer(glBuffer);
+        }
         break;
       case 'texture':
         this.gl.deleteTexture(resource.glTexture);

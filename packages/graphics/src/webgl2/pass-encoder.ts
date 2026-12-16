@@ -118,10 +118,27 @@ export interface WebGL2BindGroupState {
   readonly entries: ReadonlyMap<number, WebGL2BindGroupEntry>;
 }
 
+export type WebGL2BufferBindingTarget = 'vertex' | 'index' | 'uniform';
+
 export interface WebGL2BufferState {
-  readonly glBuffer: GLBuffer;
+  readonly glBuffers: Readonly<Partial<Record<WebGL2BufferBindingTarget, GLBuffer>>>;
   readonly size: number;
   readonly usage: readonly BufferUsage[];
+}
+
+function requireBufferForTarget(
+  buffer: WebGL2BufferState,
+  target: WebGL2BufferBindingTarget,
+): GLBuffer {
+  const glBuffer = buffer.glBuffers[target];
+  if (glBuffer === undefined) {
+    throw new EngineError(
+      'INVALID_STATE',
+      `Buffer 缺少 ${target} 绑定目标的 GL 对象（WebGL2 后端内部状态不一致）`,
+      { hint: 'Buffer 必须按 usage 在同一设备上创建；请报告此错误' },
+    );
+  }
+  return glBuffer;
 }
 
 export interface WebGL2TextureState {
@@ -605,7 +622,7 @@ class WebGL2PassEncoder implements PassEncoder {
 
     const gl = this.host.gl;
     // ELEMENT_ARRAY_BUFFER 绑定属于 VAO 状态，必须在 VAO 绑定后设置。
-    gl.bindBuffer(ELEMENT_ARRAY_BUFFER, indexBufferState.glBuffer);
+    gl.bindBuffer(ELEMENT_ARRAY_BUFFER, requireBufferForTarget(indexBufferState, 'index'));
     const mode = primitiveTopologyToGL(this.requirePipeline().options.primitive);
     const offset = indexBuffer.offsetBytes + firstIndex * indexSize;
     const type = indexFormatToGLType(indexBuffer.format);
@@ -908,7 +925,7 @@ class WebGL2PassEncoder implements PassEncoder {
     const gl = this.host.gl;
     for (const item of resolved) {
       const { layout, binding, buffer } = item;
-      gl.bindBuffer(ARRAY_BUFFER, buffer.glBuffer);
+      gl.bindBuffer(ARRAY_BUFFER, requireBufferForTarget(buffer, 'vertex'));
       for (const attribute of layout.attributes) {
         // ADR-0019 §6：baseVertex 仅作用于索引绘制的 vertex-step 属性；
         // firstInstance 作用于所有 instance-step 属性；firstVertex 不改指针。
@@ -950,7 +967,7 @@ class WebGL2PassEncoder implements PassEncoder {
       gl.bindBufferRange(
         UNIFORM_BUFFER,
         uniform.block.bindingPoint,
-        uniform.buffer.glBuffer,
+        requireBufferForTarget(uniform.buffer, 'uniform'),
         uniform.offsetBytes,
         uniform.sizeBytes,
       );
