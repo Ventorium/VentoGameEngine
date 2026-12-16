@@ -34,4 +34,4 @@ P4 需要文字渲染（字体子集/glyph atlas/排版/打字机）与 TileMap/
 
 ## 后续
 
-- 两者均只跑过纯逻辑/fake/Null 测试；真实浏览器（WebGL2/WebGPU）瓦片与字形方向、像素一致性需在后续 RPG 视觉 Demo 中验证。
+- 2026-12-16 后续验证：`examples/rpg-demo` + `tools/spikes/rpg-demo` 在真实 headless Chrome 159.0.8154.59 / Apple Metal 3（等级 2 仅本机，非真机/微信）上完成 6 阶段 WebGL2/WebGPU 双后端对比（41/41 checks、全部 tolerance 0 `mismatchPixels:0`）：等距瓦片 7 地标双后端命中、5×7 字模逐像素对照 0 误差（上下翻转对照 166/548 误差）、打字机/动画/战斗/奖励状态联动；字图集与瓦片方向、UV 约定在真实驱动上验证通过，未修改包源码。
