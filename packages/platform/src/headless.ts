@@ -7,15 +7,25 @@
  * - 虚拟时钟：时间只在显式推进时前进，逻辑可确定性重放。
  * - 帧调度手动推进：`pump(n)` 推进 n 帧。
  * - 内存文件系统与内存存储。
+ * - 无显示、无 GPU：图形平台 stub 如实表达无 Canvas / 无 GPU 上下文，
+ *   `probeGPU()` 与 `createGraphicsContext()` 返回 null，创建 Canvas / Image
+ *   抛 `CAPABILITY_UNAVAILABLE`。
  * - 网络能力**如实缺失**：调用返回 `CAPABILITY_UNAVAILABLE`，不提供假实现。
  */
 
 import { EngineError, VirtualClock, type Unsubscribe } from '@ventogame/core';
 
 import type {
+  CanvasLike,
   FilePlatform,
   FileScope,
   FramePlatform,
+  GraphicsContextKind,
+  GraphicsContextLike,
+  GraphicsContextOptions,
+  GraphicsPlatform,
+  GPUEntryLike,
+  ImageLike,
   LifecyclePlatform,
   MemoryWarningLevel,
   NetworkPlatform,
@@ -234,6 +244,53 @@ export class MemoryFileSystem implements FilePlatform {
   }
 }
 
+/**
+ * 无图形能力的平台 stub：如实表达 headless 无显示、无 GPU。
+ *
+ * - `probeGPU()` / `createGraphicsContext()` 返回 null（不存在 GPU / 上下文）；
+ * - `getScreenCanvas()` / `createCanvas()` / `createImage()` 抛
+ *   `CAPABILITY_UNAVAILABLE`（headless 没有真实 Canvas，不伪造）；
+ * - `getScreenInfo()` 返回当前模拟屏幕信息（随 `HeadlessPlatform.resize` 更新）。
+ */
+export class HeadlessGraphicsPlatform implements GraphicsPlatform {
+  constructor(private readonly getScreen: () => ScreenInfo) {}
+
+  getScreenCanvas(): CanvasLike {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform has no screen canvas', {
+      hint: 'Headless 无显示与 Canvas；逻辑测试请直接使用 Null GraphicsDevice 或模拟屏幕信息',
+    });
+  }
+
+  createCanvas(width: number, height: number): CanvasLike {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform cannot create canvases', {
+      details: { width, height },
+      hint: 'Headless 无 Canvas；请使用 Null GraphicsDevice 或内存数据',
+    });
+  }
+
+  createImage(): ImageLike {
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'headless platform cannot create images', {
+      hint: 'Headless 无图像解码能力；请使用内存中的像素数据',
+    });
+  }
+
+  probeGPU(): GPUEntryLike | null {
+    return null;
+  }
+
+  createGraphicsContext(
+    _canvas: CanvasLike,
+    _preferred: GraphicsContextKind,
+    _options?: GraphicsContextOptions,
+  ): GraphicsContextLike | null {
+    return null;
+  }
+
+  getScreenInfo(): ScreenInfo {
+    return this.getScreen();
+  }
+}
+
 /** 无网络能力：如实返回 `CAPABILITY_UNAVAILABLE`，不提供假实现。 */
 export class NullNetwork implements NetworkPlatform {
   request(options: RequestOptions): Promise<ResponseLike> {
@@ -281,6 +338,7 @@ export class HeadlessPlatform implements Platform {
   readonly storage = new MemoryStorage();
   readonly fs: MemoryFileSystem;
   readonly net = new NullNetwork();
+  readonly graphics: HeadlessGraphicsPlatform;
 
   private currentScreen: ScreenInfo;
 
@@ -290,6 +348,7 @@ export class HeadlessPlatform implements Platform {
     this.frame = new HeadlessFramePlatform(this.clock, frameDeltaMs);
     this.fs = new MemoryFileSystem(options);
     this.currentScreen = { ...DEFAULT_SCREEN, ...options.screen };
+    this.graphics = new HeadlessGraphicsPlatform(() => this.currentScreen);
   }
 
   get screen(): ScreenInfo {

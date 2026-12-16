@@ -191,7 +191,7 @@ ventogame/
 └── README.md
 ```
 
-> 结构说明：`tools/mcp/` 与 `packages/graphics/webgpu` 是目标结构，当前尚未实现；`packages/graphics/webgl2` 已落地 L0 资源与管线（G2b）以及 draw / 帧状态机（G2c）。MCP Server 已移出第一阶段（见 [roadmap.md](../roadmap.md)）。
+> 结构说明：`tools/mcp/` 与 `packages/graphics/webgpu` 是目标结构，当前尚未实现；`packages/graphics/webgl2` 已落地 L0 资源与管线（G2b）、draw / 帧状态机（G2c）与 readPixels / 截图（G2d，ADR-0020）；`packages/graphics` 的 RenderGraph 已集成 `TransientTargetPool`（ADR-0021）；`packages/platform` 已有 Headless 与 Browser（最小 canvas / context / 生命周期 / 存储 / 网络）实现。MCP Server 已移出第一阶段（见 [roadmap.md](../roadmap.md)）。
 
 > 相比原始方案的调整：新增 `packages/text/`（小游戏无 DOM，文本渲染必须自建）；`packages/wasm/` 内每个模块同时包含 Rust crate 与 TS 包装；新增 `packages/graphics/{webgpu,webgl2,null}` 多后端；新增 `packages/platform-services/` 平台服务层。
 

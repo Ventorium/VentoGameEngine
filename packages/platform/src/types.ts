@@ -7,9 +7,10 @@
  * - 输入、音频、文件、网络、图形上下文分别抽象。
  * - 本层只管运行时基础设施；商业化能力属于 Platform Services。
  *
- * **当前切片范围**：帧调度 / 时钟 / 生命周期 / 存储 / 文件 / 网络。
- * 图形、音频、输入的接口在 P1（渲染）与 P2 引入——它们的形状取决于
- * Renderer API 与资源管理器的最终形态，先定义会产生返工。
+ * **当前切片范围**：帧调度 / 时钟 / 生命周期 / 存储 / 文件 / 网络 / 图形入口。
+ * 图形接口只提供平台级 Canvas / GPU 入口与 raw 上下文（`unknown`），不声明
+ * DOM 类型，也不声称 raw 就是 `packages/graphics` 的 `WebGL2Context`；由上层
+ * 适配器 / 渲染后端负责转换。音频与输入接口在后续切片引入。
  */
 
 import type { Clock, Unsubscribe } from '@ventogame/core';
@@ -29,6 +30,98 @@ export interface PlatformInfo {
   readonly name: string;
   /** 是否为无显示、无 GPU 的模拟环境。 */
   readonly headless: boolean;
+}
+
+/**
+ * 平台画布的最小结构化接口（不依赖 DOM lib 类型）。
+ *
+ * `getContext` 返回平台原生上下文（`unknown`），由上层适配为
+ * `packages/graphics` 的 `WebGL2Context` 或 WebGPU 设备；本层不假设其运行时形状。
+ */
+export interface CanvasLike {
+  width: number;
+  height: number;
+  getContext(contextId: string, options?: unknown): unknown | null;
+  addEventListener?(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+  style?: { width?: string; height?: string; display?: string };
+}
+
+/** 平台图片对象的最小结构化接口（不依赖 DOM lib 类型）。 */
+export interface ImageLike {
+  src: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly naturalWidth?: number;
+  readonly naturalHeight?: number;
+  readonly complete?: boolean;
+  crossOrigin?: string | null;
+  decode?(): Promise<void>;
+  addEventListener?(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+}
+
+export type GraphicsContextKind = 'webgpu' | 'webgl2';
+
+/**
+ * 创建图形上下文时的平台无关选项。
+ *
+ * 字段映射到 WebGL2 context attributes（未知字段由平台忽略）；WebGPU 配置
+ * 不在本切片范围。不引入 DOM 的 `WebGLContextAttributes` 类型。
+ */
+export interface GraphicsContextOptions {
+  readonly alpha?: boolean;
+  readonly depth?: boolean;
+  readonly stencil?: boolean;
+  readonly antialias?: boolean;
+  readonly premultipliedAlpha?: boolean;
+  readonly preserveDrawingBuffer?: boolean;
+  readonly powerPreference?: 'default' | 'high-performance' | 'low-power';
+  readonly failIfMajorPerformanceCaveat?: boolean;
+  readonly desynchronized?: boolean;
+  readonly xrCompatible?: boolean;
+}
+
+/**
+ * 平台返回的图形上下文句柄。
+ *
+ * `raw` 是平台原生对象（浏览器 `WebGL2RenderingContext` / GPU 设备等），类型为
+ * `unknown`；上层适配器负责把它适配成 `WebGL2Context`。**不得**声称 `raw`
+ * 就是 `WebGL2Context`。
+ */
+export interface GraphicsContextLike {
+  readonly kind: GraphicsContextKind;
+  readonly raw: unknown;
+}
+
+/** GPU 入口探测结果（例如 `navigator.gpu`）。`raw` 由 GPU 后端适配。 */
+export interface GPUEntryLike {
+  readonly raw: unknown;
+}
+
+/** 图形平台入口：Canvas / GPU 探测 / 上下文创建 / 屏幕信息。 */
+export interface GraphicsPlatform {
+  /** 获取上屏 Canvas。**全局唯一**，实现必须缓存。 */
+  getScreenCanvas(): CanvasLike;
+  /** 创建离屏 Canvas（仅用作 Canvas 2D 纹理上传源）。 */
+  createCanvas(width: number, height: number): CanvasLike;
+  /** 创建图片对象。 */
+  createImage(): ImageLike;
+
+  /** 探测 GPU 入口（`navigator.gpu` / `wx.getGPU()`）。不支持返回 null。 */
+  probeGPU(): GPUEntryLike | null;
+  /**
+   * 创建图形上下文。`preferred` 为 `'webgpu' | 'webgl2'`，失败返回 null 由上层降级。
+   * 后端未实现时返回 null，**不得伪造能力**。
+   */
+  createGraphicsContext(
+    canvas: CanvasLike,
+    preferred: GraphicsContextKind,
+    options?: GraphicsContextOptions,
+  ): GraphicsContextLike | null;
+
+  /** 屏幕信息：尺寸、DPR、安全区、朝向。 */
+  getScreenInfo(): ScreenInfo;
 }
 
 /**
@@ -128,6 +221,7 @@ export interface Platform {
   readonly info: PlatformInfo;
   readonly capabilities: PlatformCapabilities;
 
+  readonly graphics: GraphicsPlatform;
   readonly frame: FramePlatform;
   readonly clock: Clock;
   readonly lifecycle: LifecyclePlatform;

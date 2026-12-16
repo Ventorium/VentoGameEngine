@@ -31,6 +31,8 @@ import type {
   GraphicsLimits,
   PassDesc,
   PassEncoder,
+  ReadPixelsOptions,
+  ReadPixelsResult,
 } from '../api/device';
 import type { GraphicsEvents } from '../api/events';
 import type {
@@ -578,6 +580,14 @@ export class NullGraphicsDevice implements GraphicsDevice {
     }
     this.resources.delete(id);
     this.stats.resourcesDestroyed += 1;
+  }
+
+  readPixels(_target: RenderTargetId, _options?: ReadPixelsOptions): ReadPixelsResult {
+    // Headless 没有像素可读（07 §9 / ADR-0020 §1）：不验证区域、不返回空图。
+    throw new EngineError('CAPABILITY_UNAVAILABLE', 'Null 图形后端（Headless）不支持像素回读 readPixels', {
+      details: { backend: this.backend, operation: 'readPixels' },
+      hint: '使用真实渲染设备（WebGL2 / WebGPU）执行 readPixels，或在 Headless 中对逻辑状态断言',
+    });
   }
 
   // ── RenderTarget ─────────────────────────────────────

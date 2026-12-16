@@ -30,6 +30,16 @@ export interface GraphicsDegradedEvent {
   readonly missingCapabilities: readonly string[];
 }
 
+export interface GraphicsContextLostEvent {
+  /** 失去 context 的后端；用于平台层 / 调试面板诊断（ADR-0020 §3）。 */
+  readonly backend: GraphicsBackendKind;
+}
+
 export interface GraphicsEvents {
   GRAPHICS_FEATURE_DEGRADED: GraphicsDegradedEvent;
+  /**
+   * WebGL2 设备首次观察到 context 丢失时发出一次（随后进入永久终态，不重复发）。
+   * Null 后端没有 context，不发出该事件；事件是诊断信号，不表示可原地恢复。
+   */
+  GRAPHICS_CONTEXT_LOST: GraphicsContextLostEvent;
 }

@@ -18,7 +18,11 @@
 import { EngineError } from '@ventogame/core';
 
 import type { GraphicsDevice } from './device';
-import type { RenderTarget, RenderTargetDescriptor } from './render-target';
+import type {
+  RenderTarget,
+  RenderTargetDescriptor,
+  ResolvedRenderTargetDescriptor,
+} from './render-target';
 import { resolveRenderTargetDescriptor } from './render-target';
 
 export interface TransientTargetPoolStats {
@@ -40,20 +44,27 @@ interface PooledTarget {
   releasedAtFrame: number | null;
 }
 
-/** 匹配键只取参与复用的规格字段，`label` / `isScreen` 不参与。 */
-type MatchKeyFields = Pick<
-  RenderTarget,
-  | 'width'
-  | 'height'
-  | 'colorFormat'
-  | 'depthFormat'
-  | 'sampleCount'
-  | 'mipmaps'
-  | 'filter'
-  | 'wrap'
->;
-
-function matchKey(value: MatchKeyFields): string {
+/**
+ * 临时目标匹配键（唯一实现，ADR-0021 §2）。
+ *
+ * 只取参与复用的规格字段；`label` / `isScreen` 不参与。
+ * `TransientTargetPool` 与 `RenderGraph` 共用本函数，避免两处匹配规则漂移。
+ */
+export function transientTargetMatchKey(
+  value:
+    | Pick<
+        RenderTarget,
+        | 'width'
+        | 'height'
+        | 'colorFormat'
+        | 'depthFormat'
+        | 'sampleCount'
+        | 'mipmaps'
+        | 'filter'
+        | 'wrap'
+      >
+    | ResolvedRenderTargetDescriptor,
+): string {
   return [
     `w=${value.width}`,
     `h=${value.height}`,
@@ -77,7 +88,12 @@ export class TransientTargetPool {
   private released = 0;
   private destroyed = 0;
 
-  constructor(private readonly device: GraphicsDevice) {}
+  /** 池绑定的设备（ADR-0021：RenderGraph.compile / execute 用它做设备绑定校验）。 */
+  readonly device: GraphicsDevice;
+
+  constructor(device: GraphicsDevice) {
+    this.device = device;
+  }
 
   /** 开启一帧。已在帧中或已 dispose 时抛 `INVALID_STATE`。 */
   beginFrame(): void {
@@ -119,7 +135,7 @@ export class TransientTargetPool {
     }
 
     const resolved = resolveRenderTargetDescriptor(desc);
-    const key = matchKey(resolved);
+    const key = transientTargetMatchKey(resolved);
     this.pruneDestroyedEntries();
 
     for (const entry of this.entries.values()) {
@@ -127,7 +143,7 @@ export class TransientTargetPool {
       // releasedAtFrame 为 null 的目标仍在使用（或刚创建），不可复用；
       // 本帧 release 的目标最早下一帧才可复用。
       if (entry.releasedAtFrame === null || entry.releasedAtFrame >= this.frameIndex) continue;
-      if (matchKey(entry.target) !== key) continue;
+      if (transientTargetMatchKey(entry.target) !== key) continue;
       entry.inUse = true;
       this.reused += 1;
       return entry.target;

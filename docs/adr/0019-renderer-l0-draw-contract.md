@@ -109,7 +109,7 @@ G2b 已落地 WebGL2 的资源与管线（buffer / texture / sampler / shader / 
 
 - G2c 在 WebGL2 后端实现 ADR-0017 的完整帧状态机（`beginFrame` / `submit` / `present` / `abortFrame`），因为绘制必须通过 `FrameEncoder.beginPass` 进入。WebGL2 立即执行，`submit` / `present` 只推进状态，不撤销已发出的 GL 命令；`abortFrame` 为 best-effort（ADR-0017 §2）。
 - context loss 终态沿用 07 §13：丢失后所有触达 GPU 的操作（含 PassEncoder 指令与帧接口）抛 `INVALID_STATE`；`destroy(handle)` 与 `RenderTarget.destroy()` 仍可清理句柄表。
-- `readPixels` / 截图、present 失败语义、context restore 流程与真实浏览器自动化属 G2d / G3。
+- `readPixels` / 截图、present 失败语义与 context loss 事件已在 G2d 由 [ADR-0020](0020-l0-pixel-readback-and-screenshot.md) 固定并实现；context restore 流程与真机验证属 G3。真实浏览器像素自动化见 `tools/spikes/webgl2-pixels`。
 
 ## 理由
 
@@ -142,4 +142,4 @@ G2b 已落地 WebGL2 的资源与管线（buffer / texture / sampler / shader / 
 ## 实现状态
 
 - 2026-12-16：契约定稿并随 **G2c** 落地。实现位于 `packages/graphics/src/webgl2/pass-encoder.ts`（`WebGL2FrameEncoder` / `WebGL2PassEncoder`：帧状态机、视口 / 裁剪、管线固定状态、动态 VAO、draw / drawIndexed / instancing、UBO + sampler 绑定、`baseVertex` / `firstInstance` 属性指针偏移仿真）、`webgl2/device.ts`（`beginFrame` / `submit` / `present` / `abortFrame`、目标 FBO 登记、按 target id 解析当前 FBO）、`webgl2/formats.ts`（图元 / blend / cull / 索引 / 顶点格式映射）、`api/validation.ts`（`depthTest` / `depthWrite` 规范化、`assertIndexBufferOffset`、`assertClearColor`）与 `null/null-device.ts`（共用索引偏移对齐与 clearColor 校验、draw 时 BindGroup 存活校验、零计数不计数）。
-- 2026-12-16：第七轮独立验收（`tests/verification-round7-g2c.test.ts`，30 项）发现并修复 3 个问题：`clearColor` 非数组 / 稀疏数组未按 `INVALID_ARGUMENT` 拒绝、Pass 进行中目标 resize 后视口换算使用旧高度且不重绑新 FBO、`RenderGraph.execute` 在 Pass 抛错后 `endPass` 失败覆盖原始错误；同时补齐 Null 的 draw 时 BindGroup 资源存活校验与零计数统计一致性。测试：`tests/webgl2-draw.test.ts` 30 项 + `tests/verification-round7-g2c.test.ts` 30 项 + 既有回归；证据等级仍为 fake GL 调用序，真实浏览器像素验证仍待 G2d / G3。`readPixels` / 截图、present 失败与 context restore 语义、MSAA / MRT / storage-texture 绑定、管线格式与目标格式匹配校验、shader 顶点属性类型校验不在本轮范围。
+- 2026-12-16：第七轮独立验收（`tests/verification-round7-g2c.test.ts`，30 项）发现并修复 3 个问题：`clearColor` 非数组 / 稀疏数组未按 `INVALID_ARGUMENT` 拒绝、Pass 进行中目标 resize 后视口换算使用旧高度且不重绑新 FBO、`RenderGraph.execute` 在 Pass 抛错后 `endPass` 失败覆盖原始错误；同时补齐 Null 的 draw 时 BindGroup 资源存活校验与零计数统计一致性。测试：`tests/webgl2-draw.test.ts` 30 项 + `tests/verification-round7-g2c.test.ts` 30 项 + 既有回归；证据等级仍为 fake GL 调用序，真实浏览器像素验证仍待 G2d / G3。`readPixels` / 截图、present 失败与 context loss 事件随后由 G2d / ADR-0020 落地（真实浏览器像素验证见 `tools/spikes/webgl2-pixels`）；context restore、MSAA / MRT / storage-texture 绑定、管线格式与目标格式匹配校验、shader 顶点属性类型校验不在本轮范围。另：G2d 真实浏览器验证发现并修复真实 naga meta 跨阶段共享 UBO 的 GLSL block 名问题（`PlannedUniformBlock.glslNames` 逐阶段记录，device 逐 block index 绑定同一 binding point；回归 `tests/webgl2-shared-ubo.test.ts`）。

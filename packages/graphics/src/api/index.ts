@@ -28,8 +28,14 @@ export type {
   GraphicsLimits,
   PassDesc,
   PassEncoder,
+  ReadPixelsOptions,
+  ReadPixelsResult,
 } from './device';
-export type { GraphicsDegradedEvent, GraphicsEvents } from './events';
+export type {
+  GraphicsContextLostEvent,
+  GraphicsDegradedEvent,
+  GraphicsEvents,
+} from './events';
 export type {
   BindGroupHandle,
   BindGroupLayoutHandle,
@@ -40,7 +46,8 @@ export type {
   ShaderHandle,
   TextureHandle,
 } from './handles';
-export { RenderGraph } from './render-graph';
+export { encodePngRgba8 } from './png';
+export { isTransientTargetSpec, RenderGraph } from './render-graph';
 export type {
   PlannedPass,
   RenderContext,
@@ -48,6 +55,9 @@ export type {
   RenderGraphPlan,
   RenderGraphReport,
   RenderPass,
+  RenderPassTarget,
+  RenderTargetRef,
+  TransientTargetSpec,
 } from './render-graph';
 export {
   estimateRenderTargetBytes,
@@ -100,7 +110,9 @@ export type {
   NagaShaderMetaTexture,
   NagaShaderMetaUniformBlock,
 } from './shader-meta';
+export { captureScreenshot } from './screenshot';
+export type { ScreenshotOptions } from './screenshot';
 export { asByteView, byteLengthOfView, resolveTextureWriteLayout } from './texture-write';
 export type { ResolvedTextureWriteLayout, TextureWriteTarget } from './texture-write';
-export { TransientTargetPool } from './transient-targets';
+export { transientTargetMatchKey, TransientTargetPool } from './transient-targets';
 export type { TransientTargetPoolStats } from './transient-targets';

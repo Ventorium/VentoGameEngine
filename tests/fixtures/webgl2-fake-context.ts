@@ -91,6 +91,21 @@ export interface FakeGLCall {
   readonly args: readonly unknown[];
 }
 
+/**
+ * `readPixels` 的可配置实现（G2d）。参数与 WebGL2 `readPixels` 一致；
+ * 处理函数负责把像素写入 `pixels` 视图（fake 的 `calls` 记录保留同一个视图引用，
+ * 测试可据此断言写入内容）。
+ */
+export type FakeReadPixelsHandler = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  format: number,
+  type: number,
+  pixels: ArrayBufferView,
+) => void;
+
 /** `FakeWebGL2Context` 构造选项。 */
 export interface FakeWebGL2ContextOptions {
   /** 支持的扩展名集合（`getExtension` 只对它们返回句柄）；缺省为空。 */
@@ -120,6 +135,13 @@ export interface FakeWebGL2ContextOptions {
   readonly missingUniformBlockNames?: readonly string[];
   /** `getActiveUniformBlockParameter(..., UNIFORM_BLOCK_DATA_SIZE)` 的返回值；缺省 0。 */
   readonly uniformBlockDataSize?: number;
+  /**
+   * 按 GLSL block 名覆盖 `UNIFORM_BLOCK_DATA_SIZE`（未命中时用 `uniformBlockDataSize`）。
+   * 用于模拟真实 naga meta 中同一 WGSL uniform block 在各阶段有不同 GLSL 名。
+   */
+  readonly uniformBlockDataSizes?: Readonly<Record<string, number>>;
+  /** `readPixels` 的像素提供函数；缺省把 `pixels` 清零。 */
+  readonly readPixelsHandler?: FakeReadPixelsHandler | null;
 }
 
 interface FakeShaderResult {
@@ -167,7 +189,9 @@ export class FakeWebGL2Context implements WebGL2Context {
   private readonly programResults = new WeakMap<object, FakeProgramResult>();
   private readonly uniformLocations = new WeakMap<object, Map<string, GLUniformLocation>>();
   private readonly uniformBlockIndices = new WeakMap<object, Map<string, number>>();
+  private readonly uniformBlockNamesByIndex = new WeakMap<object, Map<number, string>>();
   private readonly nextUniformBlockIndex = new WeakMap<object, number>();
+  private readonly uniformBlockDataSizes: Map<string, number>;
 
   private nextObjectId = 1;
   private shaderCompileResultDefault: boolean;
@@ -179,6 +203,7 @@ export class FakeWebGL2Context implements WebGL2Context {
   private drawingBufferHeightValue: number;
   private contextLostValue: boolean;
   private uniformBlockDataSizeValue: number;
+  private readPixelsHandler: FakeReadPixelsHandler | null;
 
   constructor(options: FakeWebGL2ContextOptions = {}) {
     this.extensionNames = [...new Set(options.extensions ?? [])];
@@ -200,6 +225,8 @@ export class FakeWebGL2Context implements WebGL2Context {
     this.drawingBufferHeightValue = options.drawingBufferHeight ?? 150;
     this.contextLostValue = options.contextLost ?? false;
     this.uniformBlockDataSizeValue = options.uniformBlockDataSize ?? 0;
+    this.uniformBlockDataSizes = new Map(Object.entries(options.uniformBlockDataSizes ?? {}));
+    this.readPixelsHandler = options.readPixelsHandler ?? null;
   }
 
   // ── 测试配置 / 观察 API（不是 WebGL2Context 的一部分） ─────────────
@@ -251,6 +278,13 @@ export class FakeWebGL2Context implements WebGL2Context {
   /** 修改 getActiveUniformBlockParameter 对 UNIFORM_BLOCK_DATA_SIZE 的返回值。 */
   setUniformBlockDataSize(size: number): void {
     this.uniformBlockDataSizeValue = size;
+  }
+
+  /**
+   * 配置 `readPixels` 的像素提供函数；传 `null` 恢复默认行为（清零 `pixels`）。
+   */
+  setReadPixelsHandler(handler: FakeReadPixelsHandler | null): void {
+    this.readPixelsHandler = handler;
   }
 
   /** 夹具内部 id（唯一、递增）；未知句柄返回 null。 */
@@ -534,6 +568,12 @@ export class FakeWebGL2Context implements WebGL2Context {
 
     const next = this.nextUniformBlockIndex.get(program) ?? 0;
     indices.set(uniformBlockName, next);
+    let names = this.uniformBlockNamesByIndex.get(program);
+    if (names === undefined) {
+      names = new Map<number, string>();
+      this.uniformBlockNamesByIndex.set(program, names);
+    }
+    names.set(next, uniformBlockName);
     this.nextUniformBlockIndex.set(program, next + 1);
     return next;
   }
@@ -549,6 +589,11 @@ export class FakeWebGL2Context implements WebGL2Context {
   ): unknown {
     this.record('getActiveUniformBlockParameter', program, uniformBlockIndex, pname);
     if (pname === UNIFORM_BLOCK_DATA_SIZE) {
+      const name = this.uniformBlockNamesByIndex.get(program)?.get(uniformBlockIndex);
+      if (name !== undefined) {
+        const perName = this.uniformBlockDataSizes.get(name);
+        if (perName !== undefined) return perName;
+      }
       return this.uniformBlockDataSizeValue;
     }
     return null;
@@ -791,6 +836,30 @@ export class FakeWebGL2Context implements WebGL2Context {
     instanceCount: number,
   ): void {
     this.record('drawElementsInstanced', mode, count, type, offset, instanceCount);
+  }
+
+  // ── WebGL2Context：像素回读 ─────────────────────────────────────
+
+  /**
+   * 记录 readPixels 调用并把像素写入 `pixels` 视图。
+   * 默认清零；可用构造选项 `readPixelsHandler` 或 `setReadPixelsHandler` 自定义。
+   */
+  readPixels(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView,
+  ): void {
+    this.record('readPixels', x, y, width, height, format, type, pixels);
+    if (this.readPixelsHandler !== null) {
+      this.readPixelsHandler(x, y, width, height, format, type, pixels);
+      return;
+    }
+    const bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+    bytes.fill(0);
   }
 
   // ── WebGL2Context：查询 / 错误 / 扩展 / context 状态 ─────────────

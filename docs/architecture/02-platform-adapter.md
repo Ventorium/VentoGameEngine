@@ -54,7 +54,7 @@ export interface GraphicsPlatform {
   createGraphicsContext(
     canvas: CanvasLike,
     preferred: 'webgpu' | 'webgl2',
-    options: GraphicsContextOptions,
+    options?: GraphicsContextOptions,
   ): GraphicsContextLike | null;
 
   /** 屏幕信息：尺寸、DPR、安全区、朝向。 */
@@ -68,7 +68,7 @@ export interface GraphicsPlatform {
 >
 > **WebGPU 能力不假定**：MRT、异步管线编译、`importExternalTexture`、`timestampWrites`、`popErrorScope` 在微信小游戏上均不可用，必须通过 Capability 探测（见 [ADR-0007](../adr/0007-unified-renderer-multi-backend.md) §5）。
 >
-> **WebGL2 上下文注入边界（G0 接口已落地）**：`packages/graphics/src/webgl2/` 提供 DOM-free 的 `WebGL2Context`（opaque GL 句柄）与 `probeWebGL2Capabilities/Limits`；WebGL2 后端只接受 Platform Adapter 注入的结构化 context/factory，`packages/graphics` 不得直接依赖 `document` / `window` / 平台 API。Browser Platform Adapter 的最小 canvas/context 提供仍待 G3；真实浏览器像素验证与真机验证的证据等级见 [platform/web-and-android.md](../platform/web-and-android.md)。
+> **WebGL2 上下文注入边界（G0 接口已落地；G3 Browser 最小实现已落地）**：`packages/graphics/src/webgl2/` 提供 DOM-free 的 `WebGL2Context`（opaque GL 句柄）与 `probeWebGL2Capabilities/Limits`；WebGL2 后端只接受 Platform Adapter 注入的结构化 context/factory，`packages/graphics` 不得直接依赖 `document` / `window` / 平台 API。`packages/platform` 的 `BrowserPlatform` 提供最小实现：`CanvasLike`、`ImageLike`、`GPUEntryLike`、`GraphicsContextLike { kind: 'webgpu' | 'webgl2'; raw: unknown }`；`getScreenCanvas()` 缓存唯一上屏 canvas；`createGraphicsContext(canvas, 'webgl2', options?)` 返回 `{ kind:'webgl2', raw }`（`raw` 为平台原生上下文对象，由上层适配为 `WebGL2Context`，platform 不反向依赖 graphics）；`probeGPU()` 只如实报告 `navigator.gpu`，`createGraphicsContext(..., 'webgpu')` 恒返回 `null`（WebGPU 后端未实现，不声称可用）。Browser `FilePlatform` 如实无本地文件系统能力（方法 `CAPABILITY_UNAVAILABLE`），`PlatformCapabilities` 暂不含 graphics 字段（避免 platform → graphics 依赖；图形能力由 `probeGPU` / 上层 `GraphicsDevice.caps` 表达）。真实浏览器像素验证（`tools/spikes/webgl2-pixels`）与真机验证的证据等级见 [platform/web-and-android.md](../platform/web-and-android.md) 与 [07 §13](07-graphics-abstraction.md#13-webgl2-上下文注入与验证证据等级)。
 
 ### 2.2 AudioPlatform（双轨）
 

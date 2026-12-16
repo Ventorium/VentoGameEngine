@@ -1,0 +1,914 @@
+/**
+ * Browser 平台适配器（最小实现，G3）。
+ *
+ * 原则（`docs/architecture/02-platform-adapter.md`）：
+ * - 本模块 **不直接引用** `document` / `window` 等 DOM 标识符：所有浏览器对象经
+ *   注入的 `BrowserPlatformOptions` 或 `globalThis` 结构读取，保证无 DOM 的
+ *   Bun / 小游戏运行时下可编译、可导入，且缺失能力时抛 `CAPABILITY_UNAVAILABLE`
+ *   而不是 `ReferenceError`。
+ * - 不把 DOM 当作通用能力：浏览器没有的能力（packageFiles / userFileSystem /
+ *   subpackages）如实为 false，对应方法返回 `CAPABILITY_UNAVAILABLE`。
+ * - 不伪造能力：本切片**不实现 WebGPU 后端**，`probeGPU()` 只如实报告
+ *   `navigator.gpu` 是否存在；`createGraphicsContext(canvas, 'webgpu')` 恒为
+ *   null，只有 WebGL2 真正创建上下文。
+ * - 模块不依赖 `@ventogame/graphics`：`createGraphicsContext` 返回 `{ kind, raw }`，
+ *   `raw` 为平台原生对象（`unknown`），由上层适配为 `WebGL2Context`。
+ */
+
+import { EngineError, SystemClock, type Clock, type Unsubscribe } from '@ventogame/core';
+
+import type {
+  CanvasLike,
+  FilePlatform,
+  FileScope,
+  FramePlatform,
+  GraphicsContextKind,
+  GraphicsContextLike,
+  GraphicsContextOptions,
+  GraphicsPlatform,
+  GPUEntryLike,
+  ImageLike,
+  LifecyclePlatform,
+  NetworkPlatform,
+  Platform,
+  PlatformCapabilities,
+  PlatformInfo,
+  RequestOptions,
+  ResponseLike,
+  ScreenInfo,
+  StoragePlatform,
+} from './types';
+
+// ── 可注入的浏览器环境结构类型（不依赖 DOM lib） ────────────────────
+
+export type BrowserEventListener = (event: unknown) => void;
+
+export interface BrowserWindowLike {
+  readonly innerWidth?: number;
+  readonly innerHeight?: number;
+  readonly devicePixelRatio?: number;
+  requestAnimationFrame?(callback: (timeMs: number) => void): number;
+  cancelAnimationFrame?(id: number): void;
+  addEventListener?(type: string, listener: BrowserEventListener): void;
+  removeEventListener?(type: string, listener: BrowserEventListener): void;
+}
+
+export interface BrowserBodyLike {
+  appendChild?(node: unknown): unknown;
+}
+
+export interface BrowserDocumentLike {
+  readonly visibilityState?: string;
+  getElementById?(id: string): unknown;
+  createElement?(tagName: string): unknown;
+  readonly body?: BrowserBodyLike | null;
+  addEventListener?(type: string, listener: BrowserEventListener): void;
+  removeEventListener?(type: string, listener: BrowserEventListener): void;
+}
+
+export interface BrowserNavigatorLike {
+  /** 浏览器 WebGPU 入口（`navigator.gpu`）；仅探测，不在此切片适配。 */
+  readonly gpu?: unknown;
+  readonly userAgent?: string;
+}
+
+export interface BrowserLocationLike {
+  readonly href?: string;
+  readonly origin?: string;
+  readonly protocol?: string;
+  readonly host?: string;
+  readonly hostname?: string;
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly hash?: string;
+}
+
+/** 同步 Web Storage 的最小结构（`localStorage` / fake）。 */
+export interface BrowserStorageLike {
+  readonly length: number;
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  key(index: number): string | null;
+}
+
+export interface BrowserFetchHeadersLike {
+  forEach?(callback: (value: string, key: string) => void): void;
+  get?(name: string): string | null;
+  entries?(): Iterable<[string, string]>;
+}
+
+export interface BrowserFetchResponseLike {
+  readonly status: number;
+  readonly ok?: boolean;
+  readonly headers?: BrowserFetchHeadersLike | Readonly<Record<string, string>> | null;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  json(): Promise<unknown>;
+}
+
+export interface BrowserFetchInitLike {
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: ArrayBuffer | string;
+  readonly signal?: unknown;
+}
+
+export type BrowserFetchLike = (url: string, init: BrowserFetchInitLike) => Promise<BrowserFetchResponseLike>;
+
+/**
+ * BrowserPlatform 构造选项 / 可注入环境。
+ *
+ * 字段为 `undefined` 时尝试从 `globalThis` 安全读取；显式传 `null` 表示禁用该能力
+ * （便于在 Bun 无 DOM 测试中隔离宿主全局，例如 Bun 自带 `fetch` / `Worker`）。
+ */
+export interface BrowserPlatformOptions {
+  readonly window?: BrowserWindowLike | null;
+  readonly document?: BrowserDocumentLike | null;
+  readonly navigator?: BrowserNavigatorLike | null;
+  readonly location?: BrowserLocationLike | null;
+  readonly localStorage?: BrowserStorageLike | null;
+  readonly fetch?: BrowserFetchLike | null;
+  /** 是否存在可用的 `Worker` 构造器（默认从 globalThis 探测）。 */
+  readonly Worker?: unknown | null;
+  /** 覆盖 `window.devicePixelRatio`。 */
+  readonly devicePixelRatio?: number;
+  /** 安全区内边距（逻辑像素）；缺省各边为 0。 */
+  readonly safeArea?: ScreenInfo['safeArea'];
+  /** 注入上屏 Canvas（优先于 document 查找 / 创建）。 */
+  readonly screenCanvas?: CanvasLike | null;
+  /** 注入图片工厂（优先于 `document.createElement('img')`）。 */
+  readonly createImage?: (() => ImageLike) | null;
+}
+
+// ── 环境解析辅助 ──────────────────────────────────────────────────
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function readGlobal(name: string): unknown {
+  if (typeof globalThis !== 'object' || globalThis === null) return undefined;
+  try {
+    return (globalThis as unknown as Record<string, unknown>)[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function isStorageLike(value: unknown): value is BrowserStorageLike {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.getItem === 'function' &&
+    typeof value.setItem === 'function' &&
+    typeof value.removeItem === 'function' &&
+    typeof value.key === 'function' &&
+    typeof value.length === 'number'
+  );
+}
+
+function isCanvasLike(value: unknown): value is CanvasLike {
+  return (
+    isRecord(value) &&
+    typeof value.width === 'number' &&
+    typeof value.height === 'number' &&
+    typeof value.getContext === 'function'
+  );
+}
+
+function isImageLike(value: unknown): value is ImageLike {
+  return isRecord(value) && typeof value.src === 'string';
+}
+
+function capabilityUnavailable(
+  capability: string,
+  message: string,
+  hint: string,
+  details?: Readonly<Record<string, unknown>>,
+): EngineError {
+  return new EngineError('CAPABILITY_UNAVAILABLE', message, {
+    details: { capability, ...(details ?? {}) },
+    hint,
+  });
+}
+
+function resolveWindowOption(options: BrowserPlatformOptions): BrowserWindowLike | null {
+  if (options.window === null) return null;
+  if (options.window !== undefined) return isRecord(options.window) ? options.window : null;
+  const value = readGlobal('window');
+  return isRecord(value) ? (value as BrowserWindowLike) : null;
+}
+
+function resolveDocumentOption(options: BrowserPlatformOptions): BrowserDocumentLike | null {
+  if (options.document === null) return null;
+  if (options.document !== undefined) return isRecord(options.document) ? options.document : null;
+  const value = readGlobal('document');
+  return isRecord(value) ? (value as BrowserDocumentLike) : null;
+}
+
+function resolveNavigatorOption(options: BrowserPlatformOptions): BrowserNavigatorLike | null {
+  if (options.navigator === null) return null;
+  if (options.navigator !== undefined) {
+    return isRecord(options.navigator) ? options.navigator : null;
+  }
+  const value = readGlobal('navigator');
+  return isRecord(value) ? (value as BrowserNavigatorLike) : null;
+}
+
+function resolveLocationOption(options: BrowserPlatformOptions): BrowserLocationLike | null {
+  if (options.location === null) return null;
+  if (options.location !== undefined) return isRecord(options.location) ? options.location : null;
+  const value = readGlobal('location');
+  return isRecord(value) ? (value as BrowserLocationLike) : null;
+}
+
+function resolveStorageOption(options: BrowserPlatformOptions): BrowserStorageLike | null {
+  if (options.localStorage === null) return null;
+  if (options.localStorage !== undefined) {
+    return isStorageLike(options.localStorage) ? options.localStorage : null;
+  }
+  const value = readGlobal('localStorage');
+  return isStorageLike(value) ? value : null;
+}
+
+function resolveFetchOption(options: BrowserPlatformOptions): BrowserFetchLike | null {
+  if (options.fetch === null) return null;
+  if (options.fetch !== undefined) {
+    return typeof options.fetch === 'function' ? options.fetch : null;
+  }
+  const value = readGlobal('fetch');
+  if (typeof value !== 'function') return null;
+  return (url, init) => (value as BrowserFetchLike)(url, init);
+}
+
+function resolveWorkerCapability(options: BrowserPlatformOptions): boolean {
+  if (options.Worker === null) return false;
+  if (options.Worker !== undefined) return typeof options.Worker === 'function';
+  return typeof readGlobal('Worker') === 'function';
+}
+
+function readDimension(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function readPositive(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function normalizeSafeArea(input: ScreenInfo['safeArea'] | undefined): ScreenInfo['safeArea'] {
+  const side = (value: number | undefined): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return {
+    top: side(input?.top),
+    right: side(input?.right),
+    bottom: side(input?.bottom),
+    left: side(input?.left),
+  };
+}
+
+// ── FramePlatform ─────────────────────────────────────────────────
+
+class BrowserFramePlatform implements FramePlatform {
+  constructor(
+    private readonly requestFrameFn: ((callback: (timeMs: number) => void) => number) | null,
+    private readonly cancelFrameFn: ((id: number) => void) | null,
+  ) {}
+
+  requestFrame(callback: (timeMs: number) => void): number {
+    if (this.requestFrameFn === null) {
+      throw capabilityUnavailable(
+        'frame',
+        'browser environment does not provide requestAnimationFrame',
+        '在真实浏览器中运行，或注入带 requestAnimationFrame 的 fake window',
+      );
+    }
+    return this.requestFrameFn(callback);
+  }
+
+  cancelFrame(id: number): void {
+    if (this.cancelFrameFn === null) {
+      throw capabilityUnavailable(
+        'frame',
+        'browser environment does not provide cancelAnimationFrame',
+        '在真实浏览器中运行，或注入带 cancelAnimationFrame 的 fake window',
+      );
+    }
+    this.cancelFrameFn(id);
+  }
+}
+
+// ── LifecyclePlatform ─────────────────────────────────────────────
+
+class BrowserLifecyclePlatform implements LifecyclePlatform {
+  private readonly showHandlers = new Set<() => void>();
+  private readonly hideHandlers = new Set<() => void>();
+  private readonly resizeHandlers = new Set<(info: ScreenInfo) => void>();
+
+  private visibilityAttached = false;
+  private resizeAttached = false;
+
+  private readonly onVisibilityChange: BrowserEventListener = () => {
+    const state = this.doc?.visibilityState;
+    if (state === 'hidden') this.emitVisibility(this.hideHandlers);
+    else if (state === 'visible') this.emitVisibility(this.showHandlers);
+  };
+
+  private readonly onPageHide: BrowserEventListener = () => {
+    this.emitVisibility(this.hideHandlers);
+  };
+
+  private readonly onPageShow: BrowserEventListener = () => {
+    this.emitVisibility(this.showHandlers);
+  };
+
+  private readonly onWindowResize: BrowserEventListener = () => {
+    const info = this.getScreenInfo();
+    for (const handler of [...this.resizeHandlers]) handler(info);
+  };
+
+  constructor(
+    private readonly getScreenInfo: () => ScreenInfo,
+    private readonly doc: BrowserDocumentLike | null,
+    private readonly win: BrowserWindowLike | null,
+  ) {}
+
+  onShow(callback: () => void): Unsubscribe {
+    this.requireVisibilitySource();
+    this.showHandlers.add(callback);
+    this.attachVisibilityListeners();
+    return () => {
+      this.showHandlers.delete(callback);
+      this.detachVisibilityListenersIfUnused();
+    };
+  }
+
+  onHide(callback: () => void): Unsubscribe {
+    this.requireVisibilitySource();
+    this.hideHandlers.add(callback);
+    this.attachVisibilityListeners();
+    return () => {
+      this.hideHandlers.delete(callback);
+      this.detachVisibilityListenersIfUnused();
+    };
+  }
+
+  onResize(callback: (info: ScreenInfo) => void): Unsubscribe {
+    if (this.win === null || typeof this.win.addEventListener !== 'function') {
+      throw capabilityUnavailable(
+        'lifecycle',
+        'browser window does not provide resize events',
+        '在真实浏览器中运行，或注入带 addEventListener 的 fake window',
+      );
+    }
+    this.resizeHandlers.add(callback);
+    if (!this.resizeAttached) {
+      this.win.addEventListener('resize', this.onWindowResize);
+      this.resizeAttached = true;
+    }
+    return () => {
+      this.resizeHandlers.delete(callback);
+      if (this.resizeAttached && this.resizeHandlers.size === 0) {
+        this.win?.removeEventListener?.('resize', this.onWindowResize);
+        this.resizeAttached = false;
+      }
+    };
+  }
+
+  private emitVisibility(handlers: ReadonlySet<() => void>): void {
+    for (const handler of [...handlers]) handler();
+  }
+
+  private requireVisibilitySource(): void {
+    if (!this.hasVisibilitySource()) {
+      throw capabilityUnavailable(
+        'lifecycle',
+        'browser environment does not provide visibility lifecycle events',
+        '在真实浏览器中运行，或注入带 addEventListener 的 fake document / window',
+      );
+    }
+  }
+
+  private hasVisibilitySource(): boolean {
+    return (
+      typeof this.doc?.addEventListener === 'function' ||
+      typeof this.win?.addEventListener === 'function'
+    );
+  }
+
+  private attachVisibilityListeners(): void {
+    if (this.visibilityAttached) return;
+    this.visibilityAttached = true;
+    this.doc?.addEventListener?.('visibilitychange', this.onVisibilityChange);
+    this.win?.addEventListener?.('pagehide', this.onPageHide);
+    this.win?.addEventListener?.('pageshow', this.onPageShow);
+  }
+
+  private detachVisibilityListenersIfUnused(): void {
+    if (!this.visibilityAttached) return;
+    if (this.showHandlers.size > 0 || this.hideHandlers.size > 0) return;
+    this.doc?.removeEventListener?.('visibilitychange', this.onVisibilityChange);
+    this.win?.removeEventListener?.('pagehide', this.onPageHide);
+    this.win?.removeEventListener?.('pageshow', this.onPageShow);
+    this.visibilityAttached = false;
+  }
+}
+
+// ── StoragePlatform ───────────────────────────────────────────────
+
+/** localStorage 异步包装；JSON 语义与 Headless `MemoryStorage` 一致。 */
+class BrowserStoragePlatform implements StoragePlatform {
+  constructor(private readonly storage: BrowserStorageLike | null) {}
+
+  async get(key: string): Promise<unknown> {
+    const storage = this.requireStorage();
+    const raw = storage.getItem(key);
+    return raw === null ? undefined : (JSON.parse(raw) as unknown);
+  }
+
+  async set(key: string, value: unknown): Promise<void> {
+    const storage = this.requireStorage();
+    const raw = JSON.stringify(value);
+    if (raw === undefined) {
+      storage.removeItem(key);
+      return;
+    }
+    storage.setItem(key, raw);
+  }
+
+  async remove(key: string): Promise<void> {
+    this.requireStorage().removeItem(key);
+  }
+
+  async keys(): Promise<string[]> {
+    const storage = this.requireStorage();
+    const result: string[] = [];
+    const length = Math.max(0, Math.floor(storage.length));
+    for (let i = 0; i < length; i += 1) {
+      const key = storage.key(i);
+      if (key !== null) result.push(key);
+    }
+    return result;
+  }
+
+  private requireStorage(): BrowserStorageLike {
+    if (this.storage === null) {
+      throw capabilityUnavailable(
+        'storage',
+        'browser environment does not provide localStorage',
+        '浏览器未提供 localStorage 或被渠道接管存储时，使用内存存储或渠道提供的存储适配',
+      );
+    }
+    return this.storage;
+  }
+}
+
+// ── FilePlatform ──────────────────────────────────────────────────
+
+/**
+ * 浏览器文件平台：如实声明无本地文件系统能力。
+ *
+ * 浏览器没有代码包只读文件系统 / 本地用户文件系统通用能力（资源走 HTTP，
+ * 持久数据走 Storage）；IndexedDB 等不在本切片范围，不提供假文件系统。
+ */
+class BrowserFilePlatform implements FilePlatform {
+  readonly userDataPath = '';
+
+  async readPackageFile(path: string): Promise<ArrayBuffer> {
+    throw this.unavailable('readPackageFile', { path, scope: 'package' });
+  }
+
+  async readUserFile(path: string): Promise<ArrayBuffer> {
+    throw this.unavailable('readUserFile', { path, scope: 'user' });
+  }
+
+  async writeUserFile(path: string, data: ArrayBuffer): Promise<void> {
+    throw this.unavailable('writeUserFile', { path, scope: 'user', bytes: data.byteLength });
+  }
+
+  async removeUserFile(path: string): Promise<void> {
+    throw this.unavailable('removeUserFile', { path, scope: 'user' });
+  }
+
+  async exists(path: string, scope: FileScope = 'user'): Promise<boolean> {
+    throw this.unavailable('exists', { path, scope });
+  }
+
+  async getQuota(): Promise<{ total: number; used: number }> {
+    throw this.unavailable('getQuota');
+  }
+
+  private unavailable(operation: string, details?: Readonly<Record<string, unknown>>): EngineError {
+    return capabilityUnavailable(
+      'filesystem',
+      `browser platform has no ${operation} capability`,
+      '浏览器资源通过 network 获取；持久数据请使用 storage（localStorage / IndexedDB 适配由后续切片提供）',
+      details,
+    );
+  }
+}
+
+// ── NetworkPlatform ───────────────────────────────────────────────
+
+interface AbortControllerLike {
+  readonly signal: unknown;
+  abort(): void;
+}
+
+type TimeoutHandle = unknown;
+
+function createAbortController(): AbortControllerLike | null {
+  const ctor = readGlobal('AbortController');
+  if (typeof ctor !== 'function') return null;
+  try {
+    return new (ctor as new () => AbortControllerLike)();
+  } catch {
+    return null;
+  }
+}
+
+function setTimer(callback: () => void, timeoutMs: number): TimeoutHandle | null {
+  const fn = readGlobal('setTimeout');
+  if (typeof fn !== 'function') return null;
+  return (fn as (this: unknown, cb: () => void, ms: number) => unknown).call(globalThis, callback, timeoutMs);
+}
+
+function clearTimer(handle: TimeoutHandle): void {
+  const fn = readGlobal('clearTimeout');
+  if (typeof fn !== 'function') return;
+  (fn as (this: unknown, id: unknown) => void).call(globalThis, handle);
+}
+
+function normalizeResponseHeaders(
+  headers: BrowserFetchResponseLike['headers'],
+): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (headers === undefined || headers === null) return out;
+
+  if (typeof headers === 'object') {
+    const candidate = headers as BrowserFetchHeadersLike & Record<string, unknown>;
+    if (typeof candidate.forEach === 'function') {
+      candidate.forEach((value, key) => {
+        out[String(key).toLowerCase()] = String(value);
+      });
+      return out;
+    }
+    if (typeof candidate.entries === 'function') {
+      for (const [key, value] of candidate.entries()) {
+        out[String(key).toLowerCase()] = String(value);
+      }
+      return out;
+    }
+    for (const [key, value] of Object.entries(candidate)) {
+      if (typeof value === 'string') out[key.toLowerCase()] = value;
+    }
+  }
+  return out;
+}
+
+function toResponseLike(response: BrowserFetchResponseLike): ResponseLike {
+  const status = typeof response.status === 'number' ? response.status : 0;
+  const ok = typeof response.ok === 'boolean' ? response.ok : status >= 200 && status < 300;
+  return {
+    status,
+    ok,
+    headers: normalizeResponseHeaders(response.headers),
+    arrayBuffer: () => response.arrayBuffer(),
+    text: () => response.text(),
+    json: () => response.json(),
+  };
+}
+
+/**
+ * 浏览器 NetworkPlatform：基于注入 / 全局 `fetch`。
+ *
+ * 只实现 `request`；`loadPackage` / `preDownloadPackage` 是可选方法，浏览器不提供
+ * （调用方通过 optional 检查，而不是得到假实现）。
+ *
+ * 传输失败 / 超时目前用 `EngineError('INTERNAL', ...)` 包装并保留 `cause` 与
+ * `details.reason`——core 的 `EngineErrorCode` 尚无网络/超时专用错误码（见遗留问题）。
+ */
+class BrowserNetworkPlatform implements NetworkPlatform {
+  constructor(private readonly fetchImpl: BrowserFetchLike | null) {}
+
+  async request(options: RequestOptions): Promise<ResponseLike> {
+    const fetchImpl = this.fetchImpl;
+    if (fetchImpl === null) {
+      throw capabilityUnavailable(
+        'network',
+        'browser environment does not provide fetch',
+        '在支持 fetch 的浏览器中运行，或注入 fake fetch',
+        { url: options.url },
+      );
+    }
+    if (options.url.length === 0) {
+      throw new EngineError('INVALID_ARGUMENT', 'request url must not be empty', {
+        hint: '传入绝对或相对 URL',
+      });
+    }
+    const timeoutMs = options.timeoutMs;
+    if (
+      timeoutMs !== undefined &&
+      (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    ) {
+      throw new EngineError('INVALID_ARGUMENT', 'timeoutMs must be a positive finite number', {
+        details: { timeoutMs },
+      });
+    }
+
+    const controller = createAbortController();
+    const headers: Record<string, string> = {};
+    if (options.headers !== undefined) {
+      for (const [key, value] of Object.entries(options.headers)) headers[key] = value;
+    }
+    const init: BrowserFetchInitLike = {
+      method: options.method ?? 'GET',
+      headers,
+      ...(options.body === undefined ? {} : { body: options.body }),
+      ...(controller === null ? {} : { signal: controller.signal }),
+    };
+
+    let timeoutHandle: TimeoutHandle | null = null;
+    try {
+      const fetchPromise = Promise.resolve().then(() => fetchImpl(options.url, init));
+      if (timeoutMs === undefined) {
+        return toResponseLike(await fetchPromise);
+      }
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        const handle = setTimer(() => {
+          controller?.abort();
+          reject(
+            new EngineError('INTERNAL', `network request timed out after ${timeoutMs}ms`, {
+              details: { url: options.url, timeoutMs, reason: 'timeout' },
+              hint: '检查网络连接或增大 timeoutMs；超时请求已尝试中止',
+            }),
+          );
+        }, timeoutMs);
+        if (handle === null) {
+          reject(
+            capabilityUnavailable(
+              'network',
+              'browser environment does not provide setTimeout for request timeouts',
+              '不传 timeoutMs，或在提供 setTimeout 的运行时中运行',
+              { url: options.url, timeoutMs },
+            ),
+          );
+          return;
+        }
+        timeoutHandle = handle;
+      });
+
+      return toResponseLike(await Promise.race([fetchPromise, timeoutPromise]));
+    } catch (err) {
+      if (err instanceof EngineError) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new EngineError('INTERNAL', `network request failed: ${message}`, {
+        cause: err,
+        details: { url: options.url },
+        hint: '检查网络连接、URL 与 CORS 配置',
+      });
+    } finally {
+      if (timeoutHandle !== null) clearTimer(timeoutHandle);
+    }
+  }
+}
+
+// ── GraphicsPlatform ──────────────────────────────────────────────
+
+interface BrowserGraphicsPlatformDeps {
+  readonly doc: BrowserDocumentLike | null;
+  readonly nav: BrowserNavigatorLike | null;
+  readonly screenCanvas: CanvasLike | undefined;
+  readonly createImage: (() => ImageLike) | undefined;
+  readonly getScreenInfo: () => ScreenInfo;
+}
+
+class BrowserGraphicsPlatform implements GraphicsPlatform {
+  private cachedScreenCanvas: CanvasLike | null = null;
+
+  constructor(private readonly deps: BrowserGraphicsPlatformDeps) {}
+
+  getScreenCanvas(): CanvasLike {
+    if (this.cachedScreenCanvas !== null) return this.cachedScreenCanvas;
+
+    if (this.deps.screenCanvas !== undefined) {
+      this.cachedScreenCanvas = this.deps.screenCanvas;
+      return this.cachedScreenCanvas;
+    }
+
+    const doc = this.deps.doc;
+    if (doc === null) {
+      throw capabilityUnavailable(
+        'graphics',
+        'browser environment does not provide document to obtain a screen canvas',
+        '注入 screenCanvas，或在提供 document 的浏览器中运行',
+      );
+    }
+
+    const existing = doc.getElementById?.('game-canvas');
+    if (isCanvasLike(existing)) {
+      this.cachedScreenCanvas = existing;
+      return existing;
+    }
+
+    if (typeof doc.createElement !== 'function') {
+      throw capabilityUnavailable(
+        'graphics',
+        'browser document cannot create a canvas element',
+        '注入 screenCanvas，或提供 document.createElement',
+      );
+    }
+
+    const created = doc.createElement('canvas');
+    if (!isCanvasLike(created)) {
+      throw new EngineError('INTERNAL', 'document.createElement("canvas") did not return a canvas-like object');
+    }
+    const body = doc.body;
+    if (body !== null && body !== undefined && typeof body.appendChild === 'function') {
+      body.appendChild(created);
+    }
+    this.cachedScreenCanvas = created;
+    return created;
+  }
+
+  createCanvas(width: number, height: number): CanvasLike {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      throw new EngineError('INVALID_ARGUMENT', 'canvas width and height must be positive finite numbers', {
+        details: { width, height },
+      });
+    }
+    const doc = this.deps.doc;
+    if (doc === null || typeof doc.createElement !== 'function') {
+      throw capabilityUnavailable(
+        'graphics',
+        'browser environment does not provide document to create a canvas',
+        '注入 document 或 screenCanvas，或在真实浏览器中运行',
+        { width, height },
+      );
+    }
+    const element = doc.createElement('canvas');
+    if (!isCanvasLike(element)) {
+      throw new EngineError('INTERNAL', 'document.createElement("canvas") did not return a canvas-like object');
+    }
+    element.width = width;
+    element.height = height;
+    return element;
+  }
+
+  createImage(): ImageLike {
+    if (this.deps.createImage !== undefined) {
+      const image = this.deps.createImage();
+      if (!isImageLike(image)) {
+        throw new EngineError('INTERNAL', 'injected createImage did not return an image-like object');
+      }
+      return image;
+    }
+    const doc = this.deps.doc;
+    if (doc === null || typeof doc.createElement !== 'function') {
+      throw capabilityUnavailable(
+        'graphics',
+        'browser environment does not provide document to create an image',
+        '注入 createImage，或在提供 document 的浏览器中运行',
+      );
+    }
+    const image = doc.createElement('img');
+    if (!isImageLike(image)) {
+      throw new EngineError('INTERNAL', 'document.createElement("img") did not return an image-like object');
+    }
+    return image;
+  }
+
+  probeGPU(): GPUEntryLike | null {
+    const gpu = this.deps.nav?.gpu;
+    if (gpu === undefined || gpu === null) return null;
+    return { raw: gpu };
+  }
+
+  createGraphicsContext(
+    canvas: CanvasLike,
+    preferred: GraphicsContextKind,
+    options?: GraphicsContextOptions,
+  ): GraphicsContextLike | null {
+    if (preferred === 'webgpu') {
+      // 本切片不实现 WebGPU 后端（无 WebGPU 上下文适配）；不得返回伪造句柄。
+      return null;
+    }
+    if (preferred === 'webgl2') {
+      const raw = canvas.getContext('webgl2', options);
+      if (raw === null || raw === undefined) return null;
+      return { kind: 'webgl2', raw };
+    }
+    return null;
+  }
+
+  getScreenInfo(): ScreenInfo {
+    return this.deps.getScreenInfo();
+  }
+}
+
+// ── BrowserPlatform ───────────────────────────────────────────────
+
+export class BrowserPlatform implements Platform {
+  readonly type = 'browser' as const;
+  readonly info: PlatformInfo = { name: 'browser', headless: false };
+  readonly capabilities: PlatformCapabilities;
+  readonly location: BrowserLocationLike | null;
+
+  readonly graphics: GraphicsPlatform;
+  readonly frame: FramePlatform;
+  readonly clock: Clock;
+  readonly lifecycle: LifecyclePlatform;
+  readonly storage: StoragePlatform;
+  readonly fs: FilePlatform;
+  readonly net: NetworkPlatform;
+
+  private readonly win: BrowserWindowLike | null;
+  private readonly devicePixelRatioOption: number | undefined;
+  private readonly safeArea: ScreenInfo['safeArea'];
+
+  constructor(options: BrowserPlatformOptions = {}) {
+    const win = resolveWindowOption(options);
+    const doc = resolveDocumentOption(options);
+    const nav = resolveNavigatorOption(options);
+    const storage = resolveStorageOption(options);
+    const fetchImpl = resolveFetchOption(options);
+
+    this.win = win;
+    this.location = resolveLocationOption(options);
+    this.devicePixelRatioOption = options.devicePixelRatio;
+    this.safeArea = normalizeSafeArea(options.safeArea);
+
+    this.capabilities = {
+      packageFiles: false,
+      userFileSystem: false,
+      persistentStorage: storage !== null,
+      network: fetchImpl !== null,
+      subpackages: false,
+      worker: resolveWorkerCapability(options),
+      accurateProcessMemory: false,
+      accurateGpuMemory: false,
+    };
+
+    this.clock = new SystemClock();
+
+    let requestFrameFn: ((callback: (timeMs: number) => void) => number) | null = null;
+    let cancelFrameFn: ((id: number) => void) | null = null;
+    if (win !== null && typeof win.requestAnimationFrame === 'function') {
+      const method = win.requestAnimationFrame;
+      requestFrameFn = (callback) => method.call(win, callback);
+      if (typeof win.cancelAnimationFrame === 'function') {
+        const cancel = win.cancelAnimationFrame;
+        cancelFrameFn = (id) => cancel.call(win, id);
+      }
+    } else if (options.window === undefined) {
+      const globalRequest = readGlobal('requestAnimationFrame');
+      if (typeof globalRequest === 'function') {
+        requestFrameFn = (callback) =>
+          (globalRequest as (cb: (timeMs: number) => void) => number).call(globalThis, callback);
+        const globalCancel = readGlobal('cancelAnimationFrame');
+        if (typeof globalCancel === 'function') {
+          cancelFrameFn = (id) => (globalCancel as (handle: number) => void).call(globalThis, id);
+        }
+      }
+    }
+    this.frame = new BrowserFramePlatform(requestFrameFn, cancelFrameFn);
+    this.storage = new BrowserStoragePlatform(storage);
+    this.fs = new BrowserFilePlatform();
+    this.net = new BrowserNetworkPlatform(fetchImpl);
+
+    const getScreenInfo = (): ScreenInfo => this.readScreenInfo();
+    this.graphics = new BrowserGraphicsPlatform({
+      doc,
+      nav,
+      screenCanvas: options.screenCanvas ?? undefined,
+      createImage: options.createImage ?? undefined,
+      getScreenInfo,
+    });
+    this.lifecycle = new BrowserLifecyclePlatform(getScreenInfo, doc, win);
+  }
+
+  private readScreenInfo(): ScreenInfo {
+    if (this.win === null) {
+      throw capabilityUnavailable(
+        'graphics',
+        'browser environment does not provide window for screen info',
+        '在真实浏览器中运行，或注入带 innerWidth / innerHeight 的 fake window',
+      );
+    }
+    const width = readDimension(this.win.innerWidth);
+    const height = readDimension(this.win.innerHeight);
+    const dpr =
+      this.devicePixelRatioOption !== undefined &&
+      Number.isFinite(this.devicePixelRatioOption) &&
+      this.devicePixelRatioOption > 0
+        ? this.devicePixelRatioOption
+        : readPositive(this.win.devicePixelRatio, 1);
+    return {
+      width,
+      height,
+      dpr,
+      orientation: width >= height ? 'landscape' : 'portrait',
+      safeArea: { ...this.safeArea },
+    };
+  }
+}

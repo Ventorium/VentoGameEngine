@@ -96,6 +96,7 @@ describe('G2b 前置 — BindingPlan 分配', () => {
       group: 0,
       binding: 0,
       glslName: 'Globals',
+      glslNames: { vertex: 'Globals', fragment: 'Globals' },
       stages: ['vertex', 'fragment'],
       bindingPoint: 0,
       dataSizeBytes: 64,
@@ -614,8 +615,8 @@ describe('G2b 前置 — 文档契约（07 §13）', () => {
     expect(doc).toContain('WEBGL2_L0_IMPLEMENTED_LIMITS_PROFILE');
     expect(doc).toContain('resolveTextureWriteLayout');
     expect(doc).toContain('UNPACK_ROW_LENGTH');
-    // G2c 落地后状态句同步为"资源与管线（G2b）与 draw / 帧状态机（G2c）已落地；readPixels / 截图、context restore 与 WebGPU 尚未实现"
-    expect(doc).toContain('WebGL2 后端的资源与管线（G2b）与 draw / 帧状态机（G2c）已落地');
-    expect(doc).toContain('readPixels / 截图、context restore 与 WebGPU 后端尚未实现');
+    // G2d 落地后状态句同步为 G2b/G2c/G2d 已落地、context restore 与 WebGPU 尚未实现
+    expect(doc).toContain('WebGL2 后端的资源与管线（G2b）、draw / 帧状态机（G2c）与 readPixels / 截图（G2d，ADR-0020）已落地');
+    expect(doc).toContain('context restore 与 WebGPU 后端尚未实现');
   });
 });

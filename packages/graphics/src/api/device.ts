@@ -78,6 +78,22 @@ export interface GraphicsLimits {
   readonly maxAnisotropy: number;
 }
 
+export interface ReadPixelsOptions {
+  /** 目标像素坐标，左上原点；缺省 0。 */
+  readonly x?: number;
+  readonly y?: number;
+  /** 区域尺寸（像素）；缺省为目标的剩余范围。 */
+  readonly width?: number;
+  readonly height?: number;
+}
+
+export interface ReadPixelsResult {
+  readonly width: number;
+  readonly height: number;
+  /** RGBA8，行优先，第一行是区域的最上一行，通道顺序 R,G,B,A。 */
+  readonly data: Uint8Array;
+}
+
 export interface GraphicsDevice {
   readonly backend: GraphicsBackendKind;
   /** 由 Capability 集合推导，不由后端名推导。 */
@@ -151,6 +167,21 @@ export interface GraphicsDevice {
    * （例如 WebGL2 已立即执行的命令；下一个帧需要自己 clear）。
    */
   abortFrame(encoder: FrameEncoder): void;
+
+  // ── 像素回读（ADR-0020：L0 像素回读契约） ──────────────────
+  /**
+   * 从 RenderTarget 回读 RGBA8 像素。
+   *
+   * - 坐标 `x / y` 为当前目标像素坐标，左上原点（与 viewport / scissor 一致）；
+   *   返回数据第一行是区域内最上一行；`width / height` 缺省为剩余范围；
+   * - `target` 必须由当前设备拥有且未销毁（`NOT_FOUND`）；
+   *   L0 仅支持 `RGBA8` 目标（`CAPABILITY_UNAVAILABLE`，details 含 `format`）；
+   * - 只允许在没有打开的帧时调用（`beginFrame()` 之后、`submit()` / `abortFrame()`
+   *   之前属于打开帧，抛 `INVALID_STATE`）；已提交待 present 的帧允许读回；
+   * - context 丢失终态抛 `INVALID_STATE` 且不调用 GL；
+   * - Null 后端一律抛 `CAPABILITY_UNAVAILABLE`（不验证区域、不返回空图）。
+   */
+  readPixels(target: RenderTargetId, options?: ReadPixelsOptions): ReadPixelsResult;
 }
 
 export interface FrameEncoder {

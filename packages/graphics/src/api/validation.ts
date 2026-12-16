@@ -18,7 +18,7 @@ import type {
   ShaderStage,
 } from './bindings';
 import type { GraphicsCapabilities } from './capabilities';
-import type { GraphicsLimits } from './device';
+import type { GraphicsLimits, ReadPixelsOptions } from './device';
 import type {
   BlendMode,
   BufferUsage,
@@ -735,4 +735,64 @@ export function assertUploadData(data: unknown, context: string): number {
     '传入 TypedArray / DataView / ArrayBuffer',
   );
   return isArrayBuffer ? (data as ArrayBuffer).byteLength : (data as ArrayBufferView).byteLength;
+}
+
+/** 规范化后的像素回读区域（左上原点，已校验边界）。 */
+export interface ResolvedReadPixelsRegion {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * 校验并补齐 `readPixels` 区域（ADR-0020 §1）。
+ *
+ * - `x / y` 缺省 0，必须是非负安全整数；
+ * - `width / height` 缺省为目标剩余范围，必须是正安全整数；
+ * - 区域必须满足 `x + width <= targetWidth`、`y + height <= targetHeight`。
+ *
+ * 失败一律抛 `INVALID_ARGUMENT`；本函数不接触 GL。
+ */
+export function resolveReadPixelsRegion(
+  targetWidth: number,
+  targetHeight: number,
+  options: ReadPixelsOptions = {},
+): ResolvedReadPixelsRegion {
+  const regionOptions = options ?? {};
+  const x = regionOptions.x ?? 0;
+  const y = regionOptions.y ?? 0;
+  assertArgument(
+    typeof x === 'number' && Number.isSafeInteger(x) && x >= 0,
+    `readPixels.x 必须是非负安全整数，收到 ${String(x)}`,
+    'x 是目标像素坐标（左上原点），不能为负数或小数',
+  );
+  assertArgument(
+    typeof y === 'number' && Number.isSafeInteger(y) && y >= 0,
+    `readPixels.y 必须是非负安全整数，收到 ${String(y)}`,
+    'y 是目标像素坐标（左上原点），不能为负数或小数',
+  );
+  const width = regionOptions.width ?? targetWidth - x;
+  const height = regionOptions.height ?? targetHeight - y;
+  assertArgument(
+    typeof width === 'number' && Number.isSafeInteger(width) && width >= 1,
+    `readPixels.width 必须是正安全整数，收到 ${String(regionOptions.width)}`,
+    'width 至少为 1，且不能是小数；省略时取 target.width - x',
+  );
+  assertArgument(
+    typeof height === 'number' && Number.isSafeInteger(height) && height >= 1,
+    `readPixels.height 必须是正安全整数，收到 ${String(regionOptions.height)}`,
+    'height 至少为 1，且不能是小数；省略时取 target.height - y',
+  );
+  assertArgument(
+    x + width <= targetWidth,
+    `readPixels 区域越界：x=${x} + width=${width} 超过目标宽度 ${targetWidth}`,
+    `区域必须满足 x + width <= ${targetWidth}`,
+  );
+  assertArgument(
+    y + height <= targetHeight,
+    `readPixels 区域越界：y=${y} + height=${height} 超过目标高度 ${targetHeight}`,
+    `区域必须满足 y + height <= ${targetHeight}`,
+  );
+  return { x, y, width, height };
 }

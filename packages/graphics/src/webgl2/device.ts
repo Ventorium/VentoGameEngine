@@ -39,7 +39,13 @@ import type {
   GraphicsCapabilities,
   ShaderLanguage,
 } from '../api/capabilities';
-import type { FrameEncoder, GraphicsDevice, GraphicsLimits } from '../api/device';
+import type {
+  FrameEncoder,
+  GraphicsDevice,
+  GraphicsLimits,
+  ReadPixelsOptions,
+  ReadPixelsResult,
+} from '../api/device';
 import type { GraphicsEvents } from '../api/events';
 import type {
   BindGroupHandle,
@@ -88,6 +94,7 @@ import {
   resolveBufferBindingRange,
   resolvePipelineOptions,
   resolvePipelineVertexBufferLayouts,
+  resolveReadPixelsRegion,
   resolveSamplerDesc,
 } from '../api/validation';
 import type { PipelineVertexBufferLayout, ResolvedPipelineOptions } from '../api/validation';
@@ -102,6 +109,7 @@ import {
   INVALID_INDEX,
   LINK_STATUS,
   RENDERBUFFER,
+  RGBA,
   STATIC_DRAW,
   TEXTURE_2D,
   TEXTURE_MAG_FILTER,
@@ -112,6 +120,7 @@ import {
   UNIFORM_BLOCK_DATA_SIZE,
   UNPACK_ALIGNMENT,
   UNPACK_ROW_LENGTH,
+  UNSIGNED_BYTE,
   VERTEX_SHADER,
 } from './constants';
 import type {
@@ -660,39 +669,68 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       // 查询 UNION(两阶段 meta 引用的 uniform block) 的 UNIFORM_BLOCK_DATA_SIZE，
       // 交给 BindingPlan 统一校验（缺失 / 非法 / 超限都在那里报错）。
       const uniformBlockSizes: Record<string, number> = {};
-      const blockLocations = new Map<string, { index: number; glslName: string }>();
-      for (const meta of [vertexMeta, fragmentMeta]) {
+      const blockLocations = new Map<string, { index: number; glslName: string; stage: 'vertex' | 'fragment' }[]>();
+      const stages: readonly { readonly stage: 'vertex' | 'fragment'; readonly meta: ShaderBindingMeta }[] = [
+        { stage: 'vertex', meta: vertexMeta },
+        { stage: 'fragment', meta: fragmentMeta },
+      ];
+      const blockQueryCache = new Map<string, { index: number; size: number }>();
+      for (const { stage, meta } of stages) {
         for (const block of meta.uniformBlocks) {
           const key = bindingPlanKey(block.group, block.binding);
-          if (Object.prototype.hasOwnProperty.call(uniformBlockSizes, key)) continue;
-          const blockIndex = this.gl.getUniformBlockIndex(glProgram, block.glslName);
-          if (blockIndex === INVALID_INDEX) {
-            throw new EngineError(
-              'INVALID_ARGUMENT',
-              `shader meta 声明的 uniform block "${block.glslName}"（group ${block.group}, binding ${block.binding}）在链接后的 program 中不存在`,
-              {
-                details: { group: block.group, binding: block.binding, glslName: block.glslName },
-                hint: '确认 ShaderDesc.bindings 来自当前 GLSL 变体的构建期 naga meta',
-              },
+          // naga 对同一 WGSL uniform block 会按 stage 生成不同的 GLSL block 名，
+          // 因此每个 stage 都要查询自己的 block index / size，并分别绑定到同一 binding point。
+          // 同名 block 只查询一次（常见于手写 meta / 单阶段使用）。
+          let queried = blockQueryCache.get(block.glslName);
+          if (queried === undefined) {
+            const blockIndex = this.gl.getUniformBlockIndex(glProgram, block.glslName);
+            if (blockIndex === INVALID_INDEX) {
+              throw new EngineError(
+                'INVALID_ARGUMENT',
+                `shader meta 声明的 uniform block "${block.glslName}"（group ${block.group}, binding ${block.binding}，stage ${stage}）在链接后的 program 中不存在`,
+                {
+                  details: { group: block.group, binding: block.binding, glslName: block.glslName, stage },
+                  hint: '确认 ShaderDesc.bindings 来自当前 GLSL 变体的构建期 naga meta',
+                },
+              );
+            }
+            const queriedSize = this.gl.getActiveUniformBlockParameter(
+              glProgram,
+              blockIndex,
+              UNIFORM_BLOCK_DATA_SIZE,
             );
+            if (typeof queriedSize !== 'number' || !Number.isSafeInteger(queriedSize)) {
+              throw new EngineError(
+                'INVALID_ARGUMENT',
+                `uniform block "${block.glslName}" 的 UNIFORM_BLOCK_DATA_SIZE 查询结果非法（收到 ${String(queriedSize)}）`,
+                {
+                  details: { glslName: block.glslName, dataSize: queriedSize, stage },
+                  hint: '确认 program 链接成功且该 uniform block 被 shader 实际使用',
+                },
+              );
+            }
+            queried = { index: blockIndex, size: queriedSize };
+            blockQueryCache.set(block.glslName, queried);
           }
-          const size = this.gl.getActiveUniformBlockParameter(
-            glProgram,
-            blockIndex,
-            UNIFORM_BLOCK_DATA_SIZE,
-          );
-          if (typeof size !== 'number' || !Number.isSafeInteger(size)) {
+          const size = queried.size;
+          const existingSize = uniformBlockSizes[key];
+          if (existingSize !== undefined && existingSize !== size) {
             throw new EngineError(
               'INVALID_ARGUMENT',
-              `uniform block "${block.glslName}" 的 UNIFORM_BLOCK_DATA_SIZE 查询结果非法（收到 ${String(size)}）`,
+              `(group ${block.group}, binding ${block.binding}) 的 uniform block 在各阶段 UNIFORM_BLOCK_DATA_SIZE 不一致（${existingSize} 与 ${size}）`,
               {
-                details: { glslName: block.glslName, dataSize: size },
-                hint: '确认 program 链接成功且该 uniform block 被 shader 实际使用',
+                details: { group: block.group, binding: block.binding, stage, glslName: block.glslName, existingSize, size },
+                hint: '同一 @group/@binding 的所有阶段必须声明同一个 WGSL uniform block 结构',
               },
             );
           }
           uniformBlockSizes[key] = size;
-          blockLocations.set(key, { index: blockIndex, glslName: block.glslName });
+          let locations = blockLocations.get(key);
+          if (locations === undefined) {
+            locations = [];
+            blockLocations.set(key, locations);
+          }
+          locations.push({ index: queried.index, glslName: block.glslName, stage });
         }
       }
 
@@ -705,11 +743,17 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
         uniformBlockSizes,
       });
 
-      // 应用 UBO binding point（pipeline 作用域分配）。
+      // 应用 UBO binding point（pipeline 作用域分配）：同一 (group,binding) 的每个阶段
+      // GLSL block index 都绑定到计划分配的同一个 binding point。
       for (const block of bindingPlan.uniformBlocks) {
-        const location = blockLocations.get(bindingPlanKey(block.group, block.binding));
-        if (location !== undefined) {
-          this.gl.uniformBlockBinding(glProgram, location.index, block.bindingPoint);
+        const locations = blockLocations.get(bindingPlanKey(block.group, block.binding));
+        if (locations !== undefined) {
+          const boundIndices = new Set<number>();
+          for (const location of locations) {
+            if (boundIndices.has(location.index)) continue;
+            boundIndices.add(location.index);
+            this.gl.uniformBlockBinding(glProgram, location.index, block.bindingPoint);
+          }
         }
       }
       // 采样器 uniform 固定到计划分配的纹理单元（只在 program 上设置一次）。
@@ -1090,6 +1134,49 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     this.pendingEncoder = null;
   }
 
+  // ── 像素回读（ADR-0020） ─────────────────────────────
+
+  readPixels(targetId: RenderTargetId, options: ReadPixelsOptions = {}): ReadPixelsResult {
+    this.assertContextAlive();
+    if (this.pendingEncoder !== null) {
+      throw new EngineError('INVALID_STATE', '帧打开期间不能 readPixels', {
+        hint: '在 submit() / abortFrame() 之后或 present() 之后的帧边界调用 readPixels（ADR-0020）',
+      });
+    }
+    const target = this.resolvePassTarget(targetId);
+    const colorFormat = this.targets.get(targetId)?.colorFormat ?? 'RGBA8';
+    if (colorFormat !== 'RGBA8') {
+      throw new EngineError(
+        'CAPABILITY_UNAVAILABLE',
+        `L0 readPixels 仅支持 RGBA8 目标，RenderTarget #${targetId} 的颜色格式为 ${colorFormat}`,
+        {
+          details: { format: colorFormat, target: targetId },
+          hint: 'L0 仅支持 RGBA8 回读；使用 RGBA8 RenderTarget，或等待后续格式支持切片',
+        },
+      );
+    }
+    const region = resolveReadPixelsRegion(target.width, target.height, options);
+    const tmp = new Uint8Array(region.width * region.height * 4);
+    this.gl.bindFramebuffer(FRAMEBUFFER, target.framebuffer);
+    this.gl.readPixels(
+      region.x,
+      target.height - region.y - region.height,
+      region.width,
+      region.height,
+      RGBA,
+      UNSIGNED_BYTE,
+      tmp,
+    );
+    // GL 第一行是读取区域的最底行；翻转后首行对应区域内最上一行（ADR-0020 §1）。
+    const rowBytes = region.width * 4;
+    const data = new Uint8Array(tmp.length);
+    for (let row = 0; row < region.height; row += 1) {
+      const sourceOffset = (region.height - 1 - row) * rowBytes;
+      data.set(tmp.subarray(sourceOffset, sourceOffset + rowBytes), row * rowBytes);
+    }
+    return { width: region.width, height: region.height, data };
+  }
+
   // ── 内部：context / 分配 ─────────────────────────────
 
   /** 返回 true 表示设备已进入 context 丢失终态（一旦观察到丢失就永久为 true）。 */
@@ -1097,6 +1184,9 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
     if (this.contextLost) return true;
     if (this.gl.isContextLost()) {
       this.contextLost = true;
+      // 首次观察到丢失时发出一次诊断事件（ADR-0020 §3）；contextLost 已置位，
+      // 事件处理函数中再次触达设备也不会递归发事件。
+      this.events.emit('GRAPHICS_CONTEXT_LOST', { backend: this.backend });
       return true;
     }
     return false;

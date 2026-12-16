@@ -160,21 +160,22 @@ export interface RenderPass {
 降级必须上报 `GRAPHICS_FEATURE_DEGRADED`，事件含 `missingCapabilities`（主 Pass 未满足的 `featureLevel:N` / 能力 key / `key>=N` / `key:value`）。
 未显式传入 `events` 时，RenderGraph 把事件发到 `device.events`。
 
-**校验时机（2026-12-16）**：`addPass()` 拒绝同一 Pass 的 `target` 与 `inputs` 引用同一个 `RenderTarget`（含 fallback 链，`INVALID_ARGUMENT`），
-避免同一 Pass 内读写同一目标；`compile(device)` 对计划实际执行的 Pass（已跳过 disabled、已选定 fallback）校验全部 target / input
+**校验时机（2026-12-16）**：`addPass()` 拒绝同一 Pass 的 `target` 与 `inputs` 引用同一个目标身份（含 fallback 链，`INVALID_ARGUMENT`；临时目标按 [ADR-0021](../adr/0021-rendergraph-transient-targets.md) 的匹配键判定），
+避免同一 Pass 内读写同一目标；`compile(device)` 对计划实际执行的 Pass（已跳过 disabled、已选定 fallback）校验全部 concrete target / input
 属于当前设备且未销毁（`NOT_FOUND`，通过 `GraphicsDevice.ownsRenderTarget` 与 `RenderTarget.destroyed`），因此 `execute()` 在 `beginFrame()`
 之前就会因失效目标失败，不产生 `framesStarted` / `framesAborted`。disabled Pass 与未选中的 fallback 不参与归属 / 存活校验。
+**临时目标（ADR-0021）**：`RenderPass.target` / `inputs` 可声明 `TransientTargetSpec { transient: RenderTargetDescriptor }`；同一帧内同一匹配键解析为同一个 `RenderTarget`，其依赖边与 concrete 目标一致；`compile(device)` 保持纯计划，`execute(device)` 才 `pool.beginFrame()` / 按唯一键 `acquire` / 解析 Pass 目标 / 执行 / 无论成功失败归还全部目标并 `endFrame()`；临时目标仅在本次 `execute()` 内有效。
 
 > 实现状态（2026-12-16）：已落地 RenderTarget 接口 / 描述符 / 显存估算 / Null 实现 / `destroyed` 存活查询 / `colorTexture` 颜色纹理出口，RenderGraph 的依赖拓扑排序、disabled 跳过、
-> 单项 Capability 降级链、clear 透传、无显式 events 时发到 `device.events`、target/input 重叠与归属/存活校验，独立 `TransientTargetPool`，以及 Null 状态机补齐。
+> 单项 Capability 降级链、clear 透传、无显式 events 时发到 `device.events`、target/input 重叠与归属/存活校验，`TransientTargetPool` 及其与 RenderGraph 的集成（`TransientTargetSpec`，ADR-0021），以及 Null 状态机补齐。
 > 命令流目标已改用 `RenderTargetId`（[ADR-0015](../adr/0015-rendergraph-serialization-boundary.md)），RenderTargetId / 资源句柄进程内全局唯一。
 > `TransientTargetPool` 已直接读取 `RenderTarget.destroyed`（不再使用 estimatedBytes 鸭子类型）。
-> Engine 已提供可选 `EngineRenderer` 渲染回调，调用方可注入 `RenderGraph.execute(device)`；**尚未完成**：TransientTargetPool 与 RenderGraph / 设备帧的自动集成。
+> Engine 已提供可选 `EngineRenderer` 渲染回调，调用方可注入 `RenderGraph.execute(device)`；TransientTargetPool 已在 `RenderGraph.execute` 内按帧自动 acquire / release / endFrame（ADR-0021）。
 
 RenderGraph 的职责：
 
 - 依赖拓扑排序，确定 Pass 执行顺序。
-- 管理中间 RenderTarget 的创建与**帧内复用 / 帧后释放**（Transient 资源；`TransientTargetPool` 已独立实现，集成待完成）。
+- 管理中间 RenderTarget 的创建与**帧内复用 / 帧后释放**（Transient 资源；`TransientTargetPool` 独立实现，并由 `RenderGraphOptions.transientPool` + `TransientTargetSpec` 自动接入，ADR-0021）。
 - 按需跳过未启用的 Pass —— 回合制等待输入时可以只跑 UI Pass。
 - 统计每个 Pass 的耗时，供 Profiler 与 Quality Controller 使用。
 
@@ -248,6 +249,8 @@ Agent 的 `game.screenshot` 需要从渲染结果取图：
 ```ts
 screenshot(options?: { target?: RenderTargetId; format?: 'png' | 'jpeg' }): Promise<Uint8Array>;
 ```
+
+**G2d 实现（2026-12-16，[ADR-0020](../adr/0020-l0-pixel-readback-and-screenshot.md)）**：`GraphicsDevice.readPixels(target, { x?, y?, width?, height? })` 返回左上原点、RGBA8、行优先自上而下的 `{ width, height, data }`（L0 仅 `RGBA8`；其他格式 / Null / Headless `CAPABILITY_UNAVAILABLE`；打开帧期间 `INVALID_STATE`）；`captureScreenshot(device, { target?, format? })` 默认屏幕目标与 PNG（`encodePngRgba8` 零依赖）；`jpeg` 在 L0 返回 `CAPABILITY_UNAVAILABLE`。WebGL2 屏幕 `toDataURL` 与小游戏 Canvas 路径仍待上层平台切片。
 
 ## 9. 禁止事项
 

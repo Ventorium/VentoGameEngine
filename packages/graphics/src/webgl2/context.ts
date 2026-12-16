@@ -269,6 +269,25 @@ export interface WebGL2Context {
     instanceCount: number,
   ): void;
 
+  // ── 像素回读 ──────────────────────────────────────────
+  /**
+   * 读取当前绑定 framebuffer 的像素（真实 WebGL2 语义：`(x, y)` 为左下原点，
+   * 返回数据第一行是读取区域的最底行）。引擎的 `GraphicsDevice.readPixels` 负责
+   * 左上坐标换算与行翻转（ADR-0020）。
+   *
+   * `format` / `type` 采用 WebGL2 数值常量（例如 `RGBA` / `UNSIGNED_BYTE`）；
+   * `pixels` 长度必须足以容纳 `width * height * 4` 字节（RGBA + UNSIGNED_BYTE）。
+   */
+  readPixels(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    format: number,
+    type: number,
+    pixels: ArrayBufferView,
+  ): void;
+
   // ── 查询 / 错误 / 扩展 / context 状态 ────────────────
   /**
    * 读取实现参数。真实 WebGL2 对返回类型因 pname 而异，这里刻意返回 `unknown`，

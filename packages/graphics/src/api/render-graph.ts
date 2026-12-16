@@ -11,7 +11,9 @@
  * 两个独立维度：`minFeatureLevel` 是整组能力的下限，`requires` 是逐项要求。
  * 是否满足单项能力一律读 `device.caps`，不要用 `featureLevel` 数字代替。
  *
- * 未包含：Transient RenderTarget 的创建 / 帧内复用 / 帧后释放（后续切片）。
+ * 临时 RenderTarget（ADR-0021）：Pass 可以用 `TransientTargetSpec` 声明临时目标，
+ * 由 `TransientTargetPool` 在 `execute()` 内按匹配键 acquire 并在帧结束后归还；
+ * `compile()` 保持纯计划语义（不 acquire / 不修改池统计）。
  */
 
 import { assertArgument, EngineError } from '@ventogame/core';
@@ -20,7 +22,28 @@ import type { EventBus } from '@ventogame/core';
 import type { FeatureLevel, GraphicsCapabilities, ShaderLanguage } from './capabilities';
 import type { FrameEncoder, GraphicsDevice, PassDesc, PassEncoder } from './device';
 import type { GraphicsDegradedEvent, GraphicsEvents } from './events';
-import type { RenderTarget } from './render-target';
+import { resolveRenderTargetDescriptor } from './render-target';
+import type {
+  RenderTarget,
+  RenderTargetDescriptor,
+  ResolvedRenderTargetDescriptor,
+} from './render-target';
+import { transientTargetMatchKey } from './transient-targets';
+import type { TransientTargetPool } from './transient-targets';
+
+/**
+ * 临时 RenderTarget 声明（ADR-0021 §1）。
+ *
+ * 描述符按规范化后的匹配键识别身份；同一帧内同一匹配键的多个引用会解析为同一个
+ * 具体 `RenderTarget`。`label` / `isScreen` 不参与身份；`isScreen: true` 非法。
+ */
+export interface TransientTargetSpec {
+  /** 由 TransientTargetPool 在帧内按此描述符 acquire / 复用。 */
+  readonly transient: RenderTargetDescriptor;
+}
+
+export type RenderTargetRef = RenderTarget | TransientTargetSpec;
+export type RenderPassTarget = RenderTargetRef | readonly RenderTargetRef[];
 
 export interface RenderContext {
   readonly device: GraphicsDevice;
@@ -45,8 +68,8 @@ export interface RenderPass {
   readonly name: string;
   /** 被降级的能力名（事件用）；缺省等于 Pass 名。 */
   readonly feature?: string;
-  readonly target: RenderTarget | readonly RenderTarget[];
-  readonly inputs: readonly RenderTarget[];
+  readonly target: RenderPassTarget;
+  readonly inputs: readonly RenderTargetRef[];
   /** 本帧是否执行；缺省 true。可运行时切换以跳过 Pass。 */
   enabled?: boolean;
   readonly minFeatureLevel?: FeatureLevel;
@@ -98,6 +121,13 @@ export interface RenderGraphOptions {
    * 显式传入时只发到该总线，不同时发设备总线（避免同一订阅者收到重复事件）。
    */
   readonly events?: EventBus<GraphicsEvents>;
+  /**
+   * 临时 RenderTarget 池（ADR-0021）。
+   *
+   * 使用 `TransientTargetSpec` 时必须配置；池绑定的设备必须与 compile / execute
+   * 传入的设备一致，否则 `INVALID_ARGUMENT`。未使用 transient spec 时不会调用池。
+   */
+  readonly transientPool?: TransientTargetPool;
 }
 
 interface PlanNode {
@@ -157,8 +187,15 @@ const BOOLEAN_CAPABILITY_KEYS: readonly BooleanCapabilityKey[] = [
 
 const BOOLEAN_CAPABILITY_KEY_SET: ReadonlySet<string> = new Set(BOOLEAN_CAPABILITY_KEYS);
 
-function targetList(target: RenderTarget | readonly RenderTarget[]): readonly RenderTarget[] {
-  return Array.isArray(target) ? target : [target as RenderTarget];
+function targetList(target: RenderPassTarget): readonly RenderTargetRef[] {
+  return Array.isArray(target) ? target : [target as RenderTargetRef];
+}
+
+/** 识别 TransientTargetSpec：对象含非 null 对象 `transient` 字段且无 number `id`（ADR-0021 §1）。 */
+export function isTransientTargetSpec(value: unknown): value is TransientTargetSpec {
+  if (!isRecord(value)) return false;
+  if (typeof (value as { readonly id?: unknown }).id === 'number') return false;
+  return isRecord((value as { readonly transient?: unknown }).transient);
 }
 
 function assertRenderTarget(value: unknown, context: string): asserts value is RenderTarget {
@@ -167,8 +204,81 @@ function assertRenderTarget(value: unknown, context: string): asserts value is R
       typeof value === 'object' &&
       typeof (value as { readonly id?: unknown }).id === 'number',
     `${context} 不是合法的 RenderTarget`,
-    'Pass 的 target / inputs 必须引用由 GraphicsDevice 创建的 RenderTarget',
+    'Pass 的 target / inputs 必须引用由 GraphicsDevice 创建的 RenderTarget 或 TransientTargetSpec',
   );
+}
+
+function resolveTransientDescriptor(
+  spec: TransientTargetSpec,
+  context: string,
+): ResolvedRenderTargetDescriptor {
+  let resolved: ResolvedRenderTargetDescriptor;
+  try {
+    resolved = resolveRenderTargetDescriptor(spec.transient);
+  } catch (error) {
+    if (error instanceof EngineError && error.code === 'INVALID_ARGUMENT') {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `${context} 的临时 RenderTarget 描述符无效：${error.message}`,
+        {
+          cause: error,
+          ...(error.details === undefined ? {} : { details: error.details }),
+          hint: error.hint ?? '传入合法的 RenderTargetDescriptor（width / height / colorFormat 等）',
+        },
+      );
+    }
+    throw error;
+  }
+  assertArgument(
+    resolved.isScreen !== true,
+    `${context} 的临时 RenderTarget 描述符不能设置 isScreen: true`,
+    '临时目标池不接受屏幕目标；屏幕目标由 device.getScreenRenderTarget() 提供',
+  );
+  return resolved;
+}
+
+function assertRenderTargetRef(value: unknown, context: string): asserts value is RenderTargetRef {
+  if (isTransientTargetSpec(value)) {
+    resolveTransientDescriptor(value, context);
+    return;
+  }
+  assertRenderTarget(value, context);
+}
+
+function assertTransientPoolConfigured(hasPool: boolean, context: string): void {
+  assertArgument(
+    hasPool,
+    `${context} 使用了 TransientTargetSpec，但 RenderGraphOptions.transientPool 未配置`,
+    '在 new RenderGraph({ transientPool: pool }) 中传入 TransientTargetPool（与执行图使用同一 GraphicsDevice 创建）',
+  );
+}
+
+interface TargetRefInfo {
+  readonly key: string;
+  readonly transient: boolean;
+  readonly descriptor?: ResolvedRenderTargetDescriptor;
+  readonly targetId?: number;
+}
+
+/** 校验引用形状并计算身份键：concrete → `id:<id>`；transient → `transient:<matchKey>`。 */
+function inspectTargetRef(value: unknown, context: string): TargetRefInfo {
+  if (isTransientTargetSpec(value)) {
+    const descriptor = resolveTransientDescriptor(value, context);
+    return {
+      key: `transient:${transientTargetMatchKey(descriptor)}`,
+      transient: true,
+      descriptor,
+    };
+  }
+  assertRenderTargetRef(value, context);
+  const target = value as RenderTarget;
+  return { key: `id:${target.id}`, transient: false, targetId: target.id };
+}
+
+function describeTransientRef(info: TargetRefInfo): string {
+  const descriptor = info.descriptor;
+  if (descriptor === undefined) return info.key;
+  return `${info.key}（${descriptor.width}×${descriptor.height} ${descriptor.colorFormat}）`;
 }
 
 function readMinFeatureLevel(pass: RenderPass, context: string): FeatureLevel {
@@ -409,7 +519,10 @@ function collectMissingRequirements(
   return missing;
 }
 
-function validatePassShape(pass: RenderPass): MutableCapabilityRequirements {
+function validatePassShape(
+  pass: RenderPass,
+  hasTransientPool: boolean,
+): MutableCapabilityRequirements {
   assertArgument(
     typeof pass.name === 'string' && pass.name.trim().length > 0,
     'RenderPass.name 不能为空',
@@ -419,15 +532,28 @@ function validatePassShape(pass: RenderPass): MutableCapabilityRequirements {
   const targets = targetList(pass.target);
   assertArgument(targets.length > 0, `${context} 没有 target`, '每个 Pass 至少写入一个 RenderTarget');
 
-  const seen = new Set<number>();
+  const seen = new Map<string, TargetRefInfo>();
   for (const target of targets) {
-    assertRenderTarget(target, `${context} 的 target`);
-    assertArgument(
-      !seen.has(target.id),
-      `${context} 重复写入 RenderTarget #${target.id}`,
-      '同一个 Pass 的 targets 不能出现重复目标',
-    );
-    seen.add(target.id);
+    const targetContext = `${context} 的 target`;
+    const info = inspectTargetRef(target, targetContext);
+    if (info.transient) assertTransientPoolConfigured(hasTransientPool, targetContext);
+    if (seen.has(info.key)) {
+      if (info.transient) {
+        throw new EngineError(
+          'INVALID_ARGUMENT',
+          `${context} 重复写入临时 RenderTarget ${describeTransientRef(info)}`,
+          {
+            hint: '同一个 Pass 的 targets 不能出现重复目标；相同匹配键的 TransientTargetSpec 视为同一个临时目标',
+          },
+        );
+      }
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `${context} 重复写入 RenderTarget #${info.targetId}`,
+        { hint: '同一个 Pass 的 targets 不能出现重复目标' },
+      );
+    }
+    seen.set(info.key, info);
   }
 
   assertArgument(
@@ -436,11 +562,25 @@ function validatePassShape(pass: RenderPass): MutableCapabilityRequirements {
     '每个 Pass 都必须提供 inputs（可以是空数组）',
   );
   for (const input of pass.inputs) {
-    assertRenderTarget(input, `${context} 的 input`);
-    assertArgument(
-      !seen.has(input.id),
-      `${context} 的 targets 与 inputs 引用了同一个 RenderTarget #${input.id}`,
-      `目标 #${input.id} 既被本 Pass 写入又被本 Pass 采样；请拆分为两个 Pass（先写入、后采样），或改为正确的输入目标`,
+    const inputContext = `${context} 的 input`;
+    const info = inspectTargetRef(input, inputContext);
+    if (info.transient) assertTransientPoolConfigured(hasTransientPool, inputContext);
+    if (!seen.has(info.key)) continue;
+    if (info.transient) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `${context} 的 targets 与 inputs 引用了同一个临时 RenderTarget ${describeTransientRef(info)}`,
+        {
+          hint: `临时目标 ${info.key} 既被本 Pass 写入又被本 Pass 采样；请拆分为两个 Pass（先写入、后采样），或改为正确的输入目标（相同匹配键的 TransientTargetSpec 视为同一个临时目标）`,
+        },
+      );
+    }
+    throw new EngineError(
+      'INVALID_ARGUMENT',
+      `${context} 的 targets 与 inputs 引用了同一个 RenderTarget #${info.targetId}`,
+      {
+        hint: `目标 #${info.targetId} 既被本 Pass 写入又被本 Pass 采样；请拆分为两个 Pass（先写入、后采样），或改为正确的输入目标`,
+      },
     );
   }
 
@@ -481,9 +621,9 @@ function assertTargetUsable(
   }
 }
 
-function validatePassStructure(pass: RenderPass): void {
+function validatePassStructure(pass: RenderPass, hasTransientPool: boolean): void {
   let current = pass;
-  let currentRequires = validatePassShape(pass);
+  let currentRequires = validatePassShape(pass, hasTransientPool);
   const seenPasses = new Set<RenderPass>([pass]);
   const seenNames = new Set<string>([pass.name]);
 
@@ -499,7 +639,7 @@ function validatePassStructure(pass: RenderPass): void {
       '只要声明了 minFeatureLevel > 0 或 requires，就必须提供降级实现，最终落到无条件 Pass',
     );
 
-    const fallbackRequires = validatePassShape(fallback);
+    const fallbackRequires = validatePassShape(fallback, hasTransientPool);
     const fallbackLevel = readMinFeatureLevel(
       fallback,
       `Pass "${pass.name}" 的 fallback "${fallback.name}"`,
@@ -554,27 +694,30 @@ function orderNodes(nodes: readonly PlanNode[]): PlanNode[] {
   };
 
   // 同一 target 的多次写入按声明顺序串行（WAW）。
-  const writers = new Map<number, PlanNode[]>();
+  // 身份键：concrete → `id:<id>`；transient → `transient:<matchKey>`（ADR-0021 §2）。
+  const writers = new Map<string, PlanNode[]>();
   for (const node of nodes) {
     for (const target of targetList(node.pass.target)) {
-      const list = writers.get(target.id);
-      if (list === undefined) writers.set(target.id, [node]);
+      const key = inspectTargetRef(target, `Pass "${node.name}" 的 target`).key;
+      const list = writers.get(key);
+      if (list === undefined) writers.set(key, [node]);
       else list.push(node);
     }
   }
 
-  const lastWriter = new Map<number, PlanNode>();
-  for (const [targetId, list] of writers) {
+  const lastWriter = new Map<string, PlanNode>();
+  for (const [targetKey, list] of writers) {
     for (let i = 1; i < list.length; i += 1) {
       addEdge(list[i - 1]!, list[i]!);
     }
-    lastWriter.set(targetId, list[list.length - 1]!);
+    lastWriter.set(targetKey, list[list.length - 1]!);
   }
 
   // 读取依赖：读者依赖该 target 的最后写入者（同 Pass 自读写忽略自环）。
   for (const node of nodes) {
     for (const input of node.pass.inputs) {
-      const writer = lastWriter.get(input.id);
+      const key = inspectTargetRef(input, `Pass "${node.name}" 的 input`).key;
+      const writer = lastWriter.get(key);
       if (writer !== undefined) addEdge(writer, node);
     }
   }
@@ -609,14 +752,99 @@ function orderNodes(nodes: readonly PlanNode[]): PlanNode[] {
   return ordered;
 }
 
+function passUsesTransientSpec(pass: RenderPass): boolean {
+  return (
+    targetList(pass.target).some((ref) => isTransientTargetSpec(ref)) ||
+    pass.inputs.some((ref) => isTransientTargetSpec(ref))
+  );
+}
+
+function transientSpecKey(spec: TransientTargetSpec, context: string): string {
+  const descriptor = resolveTransientDescriptor(spec, context);
+  return `transient:${transientTargetMatchKey(descriptor)}`;
+}
+
+function acquireTransientRef(
+  ref: RenderTargetRef,
+  context: string,
+  pool: TransientTargetPool,
+  targetsByKey: Map<string, RenderTarget>,
+  acquired: RenderTarget[],
+): void {
+  if (!isTransientTargetSpec(ref)) return;
+  const descriptor = resolveTransientDescriptor(ref, context);
+  const key = `transient:${transientTargetMatchKey(descriptor)}`;
+  if (targetsByKey.has(key)) return;
+  const target = pool.acquire(descriptor);
+  targetsByKey.set(key, target);
+  acquired.push(target);
+}
+
+function resolveTargetRefForExecution(
+  ref: RenderTargetRef,
+  targetsByKey: ReadonlyMap<string, RenderTarget>,
+  context: string,
+): RenderTarget {
+  if (!isTransientTargetSpec(ref)) return ref;
+  const key = transientSpecKey(ref, context);
+  const target = targetsByKey.get(key);
+  if (target === undefined) {
+    throw new EngineError('INTERNAL', `${context} 的临时 RenderTarget 未在本次 execute 中 acquire`, {
+      hint: 'TransientTargetSpec 必须先在 execute 的 acquire 阶段按匹配键解析；检查 RenderGraph 实现是否正确建立映射',
+    });
+  }
+  return target;
+}
+
+interface ResolvedPlannedPass {
+  readonly pass: RenderPass;
+  /** 保持原始单值 / 数组形态，Pass 收到的 target 始终是具体 RenderTarget。 */
+  readonly target: RenderTarget | readonly RenderTarget[];
+  readonly targets: readonly RenderTarget[];
+  readonly inputs: readonly RenderTarget[];
+}
+
+function resolvePlannedPass(
+  planned: PlannedPass,
+  targetsByKey: ReadonlyMap<string, RenderTarget>,
+): ResolvedPlannedPass {
+  const pass = planned.pass;
+  const rawTarget = pass.target;
+  let contextTarget: RenderTarget | readonly RenderTarget[];
+  let targets: readonly RenderTarget[];
+  if (Array.isArray(rawTarget)) {
+    const list = rawTarget as readonly RenderTargetRef[];
+    const resolved = list.map((ref) =>
+      resolveTargetRefForExecution(ref, targetsByKey, `Pass "${pass.name}" 的 target`),
+    );
+    contextTarget = resolved;
+    targets = resolved;
+  } else {
+    const resolved = resolveTargetRefForExecution(
+      rawTarget as RenderTargetRef,
+      targetsByKey,
+      `Pass "${pass.name}" 的 target`,
+    );
+    contextTarget = resolved;
+    targets = [resolved];
+  }
+  const inputs = pass.inputs.map((input) =>
+    resolveTargetRefForExecution(input, targetsByKey, `Pass "${pass.name}" 的 input`),
+  );
+  return { pass, target: contextTarget, targets, inputs };
+}
+
 export class RenderGraph {
   private readonly passes: RenderPass[] = [];
   /** 显式传入的事件总线；未传时执行期上报到 `device.events`（不创建丢弃通道）。 */
   private readonly events: EventBus<GraphicsEvents> | undefined;
+  /** 临时 RenderTarget 池（ADR-0021）；未配置时不允许使用 TransientTargetSpec。 */
+  private readonly transientPool: TransientTargetPool | undefined;
   private readonly reportedDegradations = new Set<string>();
 
   constructor(options: RenderGraphOptions = {}) {
     this.events = options.events;
+    this.transientPool = options.transientPool;
   }
 
   get passCount(): number {
@@ -625,10 +853,11 @@ export class RenderGraph {
 
   /**
    * 添加 Pass。结构错误（缺 fallback、降级链不成立、requires 非法、重复名字、
-   * target 与 input 引用同一 RenderTarget 等）在添加时抛出，而不是等运行时才发现。
+   * target 与 input 引用同一 RenderTarget / 临时目标、transient 描述符非法或
+   * 未配置 transientPool 等）在添加时抛出，而不是等运行时才发现。
    */
   addPass(pass: RenderPass): this {
-    validatePassStructure(pass);
+    validatePassStructure(pass, this.transientPool !== undefined);
     if (this.passes.some((existing) => existing.name === pass.name)) {
       throw new EngineError('INVALID_ARGUMENT', `RenderGraph 中已存在名为 "${pass.name}" 的 Pass`, {
         hint: 'Pass 名必须唯一',
@@ -640,13 +869,27 @@ export class RenderGraph {
 
   /**
    * 按当前设备能力编译执行计划：跳过 disabled Pass、选择降级实现、拓扑排序。
-   * 纯计划语义，不改设备状态，供工具与调试读取；不产生事件。
+   * 纯计划语义，不改设备状态，供工具与调试读取；不产生事件，不 acquire / 修改池统计。
    *
    * 对计划实际执行的 Pass（selected）校验 target / inputs 的归属与存活：
-   * 已销毁、其他设备创建或伪造的 RenderTarget 报 `NOT_FOUND`（与设备
-   * `beginPass` 一致）。被 disabled 跳过的 Pass 不参与校验。
+   * 已销毁、其他设备创建或伪造的 concrete RenderTarget 报 `NOT_FOUND`（与设备
+   * `beginPass` 一致）；transient spec 只校验形状与池配置，不在计划阶段 acquire。
+   * 配置了 transientPool 但其绑定设备与 `device` 不一致时报 `INVALID_ARGUMENT`。
+   * 被 disabled 跳过的 Pass 与未选中的 fallback 不参与校验。
    */
   compile(device: GraphicsDevice): RenderGraphPlan {
+    const pool = this.transientPool;
+    if (pool !== undefined && pool.device !== device) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `TransientTargetPool 绑定的设备（backend=${pool.device.backend}）与 RenderGraph 计划设备（backend=${device.backend}）不一致`,
+        {
+          details: { poolBackend: pool.device.backend, deviceBackend: device.backend },
+          hint: '使用同一 GraphicsDevice 创建 TransientTargetPool 并以 transientPool 传入 RenderGraph；compile / execute 也必须使用该设备',
+        },
+      );
+    }
+
     const nodes: PlanNode[] = [];
     const skipped: string[] = [];
     const degradations: GraphicsDegradedEvent[] = [];
@@ -696,12 +939,29 @@ export class RenderGraph {
       }
 
       // 只校验实际计划执行的 Pass（已跳过 disabled、已选择 fallback）：
-      // 失效 / 跨设备 / 伪造的 target 与 input 在执行前即报 NOT_FOUND。
+      // concrete 的失效 / 跨设备 / 伪造在执行前即报 NOT_FOUND；
+      // transient spec 只校验形状与池配置（不在 compile 阶段 acquire）。
       for (const target of targetList(selected.target)) {
-        assertTargetUsable(device, target, selected.name, 'target');
+        if (isTransientTargetSpec(target)) {
+          assertTransientPoolConfigured(
+            pool !== undefined,
+            `Pass "${selected.name}" 的 target`,
+          );
+          resolveTransientDescriptor(target, `Pass "${selected.name}" 的 target`);
+        } else {
+          assertTargetUsable(device, target, selected.name, 'target');
+        }
       }
       for (const input of selected.inputs) {
-        assertTargetUsable(device, input, selected.name, 'input');
+        if (isTransientTargetSpec(input)) {
+          assertTransientPoolConfigured(
+            pool !== undefined,
+            `Pass "${selected.name}" 的 input`,
+          );
+          resolveTransientDescriptor(input, `Pass "${selected.name}" 的 input`);
+        } else {
+          assertTargetUsable(device, input, selected.name, 'input');
+        }
       }
 
       const degraded = selected !== pass;
@@ -733,14 +993,19 @@ export class RenderGraph {
   }
 
   /**
-   * 执行一帧：编译计划 → 上报降级 → beginFrame → 逐 Pass → submit → present。
+   * 执行一帧：编译计划 → 上报降级 →（临时目标）acquire → beginFrame → 逐 Pass →
+   * submit → present →（临时目标）release / endFrame。
    * 降级事件按相同签名去重（同一次签名只上报一次，避免每帧刷事件）。
    *
-   * 失败路径（ADR-0017）：compile 先于 beginFrame 校验 target / inputs 归属与存活，
-   * 失效目标在任何帧开始前失败（不产生 framesStarted / framesAborted）。帧开始后
-   * Pass / beginPass 抛错时 finally 结束当前 Pass，catch 里不 submit 半帧，而是
-   * `device.abortFrame(encoder)` 丢弃未提交帧，然后继续抛出原错误。已提交后的失败
-   * （例如 present 失败）不 abort，按原错误传播。
+   * 失败路径（ADR-0017 / ADR-0021）：
+   * - compile 先于任何帧开始校验 concrete target / inputs 归属与存活；
+   * - 临时目标在 `device.beginFrame()` 之前通过池 acquire；若池阶段失败，不开启
+   *   设备帧，仍按已 acquire 目标逆序 release（若池帧已开）并 endFrame；
+   * - 设备帧开始后 Pass / beginPass 抛错时 finally 结束当前 Pass，catch 里不 submit
+   *   半帧，而是 `device.abortFrame(encoder)` 丢弃未提交帧，然后继续抛出原错误；
+   *   已提交后的失败（例如 present 失败）不 abort，按原错误传播；
+   * - 无论设备帧成功或失败，设备帧结束后都 release 本帧所有临时目标并 endFrame；
+   *   若已有原始帧错误，池收尾错误不得覆盖原始错误；否则池收尾错误照常抛出。
    *
    * 事件总线：显式传入 `options.events` 时只发到该总线；否则发到
    * `device.events`。`RenderGraph` 本身不持有默认丢弃总线。
@@ -753,68 +1018,174 @@ export class RenderGraph {
 
     this.emitDegradations(this.events ?? device.events, plan.degradations);
 
-    const encoder = device.beginFrame();
-    let submitted = false;
-    try {
-      for (const planned of plan.passes) {
-        const targets = targetList(planned.pass.target).map((target) => target.id);
-        const passDesc: PassDesc = {
-          label: planned.pass.name,
-          targets,
-          ...(planned.pass.clearColor === undefined
-            ? {}
-            : { clearColor: planned.pass.clearColor }),
-          ...(planned.pass.clearDepth === undefined
-            ? {}
-            : { clearDepth: planned.pass.clearDepth }),
-          ...(planned.pass.clearStencil === undefined
-            ? {}
-            : { clearStencil: planned.pass.clearStencil }),
-        };
-        const passEncoder = encoder.beginPass(passDesc);
-        let passFailed = false;
-        try {
-          planned.pass.execute({
-            device,
-            frameEncoder: encoder,
-            passEncoder,
-            name: planned.pass.name,
-            target: planned.pass.target,
-            inputs: planned.pass.inputs,
-          });
-        } catch (error) {
-          passFailed = true;
-          throw error;
-        } finally {
-          try {
-            encoder.endPass();
-          } catch (endPassError) {
-            // Pass 执行已抛错时必须保留原始错误（ADR-0017：收尾后继续抛出原错误）；
-            // 只有 Pass 本身成功时，endPass 的错误才成为本帧错误。
-            if (!passFailed) throw endPassError;
+    const usesTransient = plan.passes.some((planned) => passUsesTransientSpec(planned.pass));
+    const pool = usesTransient ? this.transientPool : undefined;
+    if (usesTransient && pool === undefined) {
+      // addPass / compile 已拦截；防御运行时变更配置后的兜底。
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        'RenderGraph 的选中 Pass 使用了 TransientTargetSpec，但未配置 transientPool',
+        {
+          hint: '在 new RenderGraph({ transientPool: pool }) 中传入与执行设备匹配的 TransientTargetPool',
+        },
+      );
+    }
+
+    const acquired: RenderTarget[] = [];
+    const targetsByKey = new Map<string, RenderTarget>();
+    let views: readonly ResolvedPlannedPass[];
+
+    if (pool !== undefined) {
+      let poolFrameOpen = false;
+      try {
+        pool.beginFrame();
+        poolFrameOpen = true;
+        for (const planned of plan.passes) {
+          for (const target of targetList(planned.pass.target)) {
+            acquireTransientRef(
+              target,
+              `Pass "${planned.pass.name}" 的 target`,
+              pool,
+              targetsByKey,
+              acquired,
+            );
+          }
+          for (const input of planned.pass.inputs) {
+            acquireTransientRef(
+              input,
+              `Pass "${planned.pass.name}" 的 input`,
+              pool,
+              targetsByKey,
+              acquired,
+            );
           }
         }
+        views = plan.passes.map((planned) => resolvePlannedPass(planned, targetsByKey));
+      } catch (error) {
+        if (poolFrameOpen) {
+          try {
+            this.releaseAcquiredTargets(pool, acquired);
+          } catch {
+            // 池阶段原始错误优先；收尾错误不覆盖（ADR-0021 §4）。
+          }
+        }
+        throw error;
       }
-      device.submit(encoder);
-      submitted = true;
-      device.present();
+    } else {
+      views = plan.passes.map((planned) => resolvePlannedPass(planned, targetsByKey));
+    }
+
+    let hasFrameError = false;
+    let frameError: unknown;
+    try {
+      const encoder = device.beginFrame();
+      let submitted = false;
+      try {
+        for (const view of views) {
+          const pass = view.pass;
+          const passDesc: PassDesc = {
+            label: pass.name,
+            targets: view.targets.map((target) => target.id),
+            ...(pass.clearColor === undefined ? {} : { clearColor: pass.clearColor }),
+            ...(pass.clearDepth === undefined ? {} : { clearDepth: pass.clearDepth }),
+            ...(pass.clearStencil === undefined ? {} : { clearStencil: pass.clearStencil }),
+          };
+          const passEncoder = encoder.beginPass(passDesc);
+          let passFailed = false;
+          try {
+            pass.execute({
+              device,
+              frameEncoder: encoder,
+              passEncoder,
+              name: pass.name,
+              target: view.target,
+              inputs: view.inputs,
+            });
+          } catch (error) {
+            passFailed = true;
+            throw error;
+          } finally {
+            try {
+              encoder.endPass();
+            } catch (endPassError) {
+              // Pass 执行已抛错时必须保留原始错误（ADR-0017：收尾后继续抛出原错误）；
+              // 只有 Pass 本身成功时，endPass 的错误才成为本帧错误。
+              if (!passFailed) throw endPassError;
+            }
+          }
+        }
+        device.submit(encoder);
+        submitted = true;
+        device.present();
+      } catch (error) {
+        if (!submitted) {
+          // 失败帧不 submit（ADR-0017）：丢弃未提交帧，避免半帧进入呈现路径。
+          try {
+            device.abortFrame(encoder);
+          } catch {
+            // 原始错误优先；abort 失败只可能是设备本身已不处于可 abort 状态。
+          }
+        }
+        throw error;
+      }
     } catch (error) {
-      if (!submitted) {
-        // 失败帧不 submit（ADR-0017）：丢弃未提交帧，避免半帧进入呈现路径。
-        try {
-          device.abortFrame(encoder);
-        } catch {
-          // 原始错误优先；abort 失败只可能是设备本身已不处于可 abort 状态。
+      hasFrameError = true;
+      frameError = error;
+    } finally {
+      if (pool !== undefined) {
+        if (hasFrameError) {
+          try {
+            this.releaseAcquiredTargets(pool, acquired);
+          } catch {
+            // 已有原始帧错误：池收尾错误不得覆盖（ADR-0017 / ADR-0021 §4）。
+          }
+        } else {
+          // 帧阶段无原始错误：池收尾失败照常抛出（设备帧已 present）。
+          this.releaseAcquiredTargets(pool, acquired);
         }
       }
-      throw error;
     }
+
+    if (hasFrameError) throw frameError;
 
     return {
       executed: plan.passes.map((planned) => planned.name),
       skipped: plan.skipped,
       degradations: plan.degradations,
     };
+  }
+
+  /**
+   * 归还本帧 acquire 的全部临时目标并结束池帧。
+   *
+   * 按 acquire 逆序 release 保证确定性；即使某个 release 失败也继续尝试其余目标与
+   * endFrame，最后抛出第一个收尾错误（调用方可在已有原始错误时忽略）。
+   */
+  private releaseAcquiredTargets(
+    pool: TransientTargetPool,
+    acquired: readonly RenderTarget[],
+  ): void {
+    let hasError = false;
+    let firstError: unknown;
+    for (let i = acquired.length - 1; i >= 0; i -= 1) {
+      try {
+        pool.release(acquired[i]!);
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+      }
+    }
+    try {
+      pool.endFrame();
+    } catch (error) {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    }
+    if (hasError) throw firstError;
   }
 
   private emitDegradations(

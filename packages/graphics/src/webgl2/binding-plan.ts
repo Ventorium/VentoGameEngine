@@ -45,8 +45,17 @@ export type RenderStage = 'vertex' | 'fragment';
 export interface PlannedUniformBlock {
   readonly group: number;
   readonly binding: number;
-  /** naga 生成的 GLSL uniform block 名（`glGetUniformBlockIndex` 用）。 */
+  /**
+   * 首个声明阶段的 naga GLSL uniform block 名（兼容字段；错误消息 / 调试用）。
+   * 同一 `(group, binding)` 跨阶段共用时，naga 可能为各阶段生成不同的块名
+   * （例如 `Globals_block_0Vertex` / `Globals_block_0Fragment`）；实际逐阶段名见 `glslNames`。
+   */
   readonly glslName: string;
+  /**
+   * 每个使用阶段实际对应的 GLSL uniform block 名（`glGetUniformBlockIndex` 用）。
+   * 同一 `(group, binding)` 的所有阶段块都绑定到同一个 `bindingPoint`。
+   */
+  readonly glslNames: Readonly<Partial<Record<RenderStage, string>>>;
   /** 使用该 block 的阶段（升序：vertex 在前，fragment 在后）。 */
   readonly stages: readonly RenderStage[];
   /** 分配到 GL uniform buffer binding point（0 起连续分配）。 */
@@ -195,6 +204,9 @@ interface MutableBlock {
   readonly group: number;
   readonly binding: number;
   readonly glslName: string;
+  readonly glslNames: Partial<Record<RenderStage, string>>;
+  /** WGSL 源级 uniform 变量名（meta 提供时用于识别跨阶段同一资源）。 */
+  wgslName: string | undefined;
   readonly bindingPoint: number;
   readonly dataSizeBytes: number;
   readonly stages: Set<RenderStage>;
@@ -241,12 +253,30 @@ export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2Bin
       const key = bindingPlanKey(block.group, block.binding);
       const existing = blocks.get(key);
       if (existing !== undefined) {
-        if (existing.glslName !== block.glslName) {
+        // naga 对同一 WGSL uniform block 会按 stage 生成不同的 GLSL block 名
+        // （如 `Globals_block_0Vertex` / `Globals_block_0Fragment`）；应映射到同一
+        // binding point，并在管线创建时逐个 block index 绑定。若能确认 WGSL 源级
+        // 变量名不同，则说明 meta 把两个不同资源放到了同一个 (group, binding)。
+        if (
+          existing.wgslName !== undefined &&
+          block.name !== undefined &&
+          existing.wgslName !== block.name
+        ) {
           invalid(
-            `(group ${block.group}, binding ${block.binding}) 在两个阶段映射到不同的 uniform block（"${existing.glslName}" 与 "${block.glslName}"）`,
+            `(group ${block.group}, binding ${block.binding}) 在两个阶段映射到不同的 WGSL uniform block（"${existing.wgslName}" 与 "${block.name}"）`,
             '同一个 @group/@binding 必须在所有阶段的 meta 中指向同一个资源',
           );
         }
+        if (existing.glslNames[stage] !== undefined) {
+          invalid(
+            `uniform block (group ${block.group}, binding ${block.binding}) 在 ${stage} 阶段重复出现`,
+            '同一 stage 内一个 @group/@binding 只能对应一个 WGSL 资源',
+          );
+        }
+        if (existing.wgslName === undefined && block.name !== undefined) {
+          existing.wgslName = block.name;
+        }
+        existing.glslNames[stage] = block.glslName;
         existing.stages.add(stage);
         continue;
       }
@@ -268,6 +298,8 @@ export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2Bin
         group: block.group,
         binding: block.binding,
         glslName: block.glslName,
+        glslNames: { [stage]: block.glslName },
+        wgslName: block.name,
         bindingPoint: nextBindingPoint,
         dataSizeBytes: size,
         stages: new Set([stage]),
@@ -358,6 +390,7 @@ export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2Bin
       group: block.group,
       binding: block.binding,
       glslName: block.glslName,
+      glslNames: Object.freeze({ ...block.glslNames }),
       stages: Object.freeze(orderedStages.filter((stage) => block.stages.has(stage))),
       bindingPoint: block.bindingPoint,
       dataSizeBytes: block.dataSizeBytes,
