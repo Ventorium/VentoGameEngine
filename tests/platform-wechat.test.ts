@@ -763,6 +763,22 @@ describe('WeChatGraphicsPlatform', () => {
     }
   });
 
+  test('createCanvas 先于 getScreenCanvas 调用时不抢占唯一上屏 Canvas', () => {
+    const { platform, state } = makePlatform();
+    const offscreen = platform.graphics.createCanvas(320, 240);
+
+    // 第一次 runtime.createCanvas() 已被 getScreenCanvas() 锁定为上屏；这里只创建两张画布。
+    expect(state.canvases).toHaveLength(2);
+    const screen = platform.graphics.getScreenCanvas();
+    expect(state.canvases).toHaveLength(2);
+    expect(unwrapWeChatCanvas(screen)).toBe(state.canvases[0]);
+    expect(unwrapWeChatCanvas(offscreen)).toBe(state.canvases[1]);
+    expect(screen.width).toBe(300);
+    expect(screen.height).toBe(150);
+    expect(offscreen.width).toBe(320);
+    expect(offscreen.height).toBe(240);
+  });
+
   test('createCanvas 抛错 / 返回非法对象映射为 INTERNAL；缺方法为 CAPABILITY_UNAVAILABLE', () => {
     const throwing = makePlatform(undefined, {
       createCanvas: () => {

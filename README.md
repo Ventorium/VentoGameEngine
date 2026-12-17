@@ -1,7 +1,7 @@
 # VentoGame
 
 > AI Agent Native、轻量化、数据驱动的自研跨平台 2D/3D 游戏引擎。
-> 文档版本 0.3.9 ｜ 状态：P0 已收口，P1 进行中（G2a 契约已通过第六轮验收；下一步 G2b WebGL2 资源与管线，先落实 6 项 G2b 前置 P1）
+> 文档版本 0.30.0 ｜ 状态：P0 已收口；P1–P6 主体已落地（WebGL2/WebGPU 双后端、2D/3D 渲染、资源/环境/RPG/商业化运行时、微信/Android 适配与 WASM 可选模块），真机验收与部分 L1+/P6 剩余项待做。事实来源见 [`docs/README.md`](docs/README.md)，进度见 [`docs/roadmap.md`](docs/roadmap.md)。
 
 VentoGame 从零构建一套独立的游戏运行时、渲染系统、资源管理系统、平台适配层和 AI 开发工具链，
 **不以 Unity / Unreal / Godot / Cocos / Laya 等现有引擎作为底层依赖**。
@@ -28,13 +28,14 @@ bun run typecheck        # 类型检查
 
 | 里程碑 | 状态 |
 |---|---|
-| 架构文档体系（`docs/`）+ ADR 0001–0018 | ✅ |
+| 架构文档体系（`docs/`）+ ADR 0001–0038 | ✅ |
 | Monorepo 骨架（Bun workspace + Cargo workspace） | ✅ |
 | Rust WASM 工具链打通（手写 C ABI + 加载器 + TS 回退 + 一致性测试） | ✅ |
 | **引擎核心垂直切片**（Core / Platform / Scene / Engine，Headless 可运行） | ✅ |
 | **P0 项目工具链**（Schema 基础层 / Project API / Validator / CLI 18 命令；MCP 移出第一阶段） | ✅ |
-| **P1 进行中**：渲染基础层（命令流 / 能力级降级 / 着色器构建链 / WebGL2 前置 API / colorTexture / context 边界 / naga meta loader / G2a 契约 / 真实浏览器 smoke） | 🟡 进行中 |
-| P1 其余：WebGL2 / WebGPU 后端、Sprite、输入、Browser Adapter、打包 spike、RenderGraph inputs 校验、资源生命周期硬化、Transient / Engine 集成 | ⬜ 下一步 |
+| **P1 渲染基础层**（统一 Renderer API / WebGL2 + WebGPU L0 后端 / RenderGraph / 2D Sprite / 输入 / Browser Adapter / 真实双后端 golden） | ✅ 主体完成；真机与 context restore 待做 |
+| **P2–P4 资源 / 环境 / RPG / 商业化运行时** | ✅ 主体完成；真机、真实广告与平台服务待做 |
+| **P5–P6 微信/Android 适配、打包器、可选 WASM、3D 基础** | 🟡 主体落地；真机、完整可运行包、3D 真实双后端像素待做 |
 
 > **优先级：引擎是本，商业化是末。** 广告 / 账号 / 支付 / 渠道在 P0–P3 只落接口，实现推迟到 P4/P5（[ADR-0013](docs/adr/0013-commercialization-interface-only.md)）。
 
@@ -67,15 +68,17 @@ bun run typecheck        # 类型检查
 │   ├── platform/          平台适配层接口 + Headless 实现
 │   ├── scene/             Scene / Entity / Component + Transform SoA + 序列化
 │   ├── engine/            主循环 / 场景管理 / 引擎生命周期
-│   ├── graphics/          统一 Renderer API / Capability / RenderTarget / RenderGraph / Null 后端
+│   ├── graphics/          统一 Renderer API / Capability / RenderTarget / RenderGraph / WebGPU + WebGL2 + Null 后端
 │   ├── agent-sdk/         Project API / Schema / Validator / 场景实体组件操作
 │   ├── platform-services/ 平台服务接口（仅类型 + Capability + 错误码，无实现）
 │   └── wasm/
 │       ├── runtime/       WASM 加载层（浏览器 / 微信小游戏 / 字节）
 │       └── math/          Rust crate + TS 包装 + TS 回退
 ├── examples/
-│   ├── headless-basic/    无 GPU 可运行的引擎示例
-│   └── render-graph-null/ RenderGraph + Null 后端的无 GPU 示例
+│   ├── headless-basic/    / render-graph-null/  无 GPU 可运行示例
+│   ├── web-2d-demo/       / web-gpu-demo/      真实浏览器 2D 双后端示例
+│   ├── environment-demo/  / rpg-demo/          环境与 RPG 双后端示例
+│   └── mesh3d-null/       / commercial-headless/ 3D 与商业化示例
 ├── tools/
 │   ├── cli/               vento 命令行工具（18 个 P0 命令）
 │   ├── shared/            CLI / 未来 MCP 共用的项目会话引导
@@ -97,9 +100,9 @@ bun run typecheck        # 类型检查
 | 包管理 / 脚本 / 测试 | Bun | [ADR-0004](docs/adr/0004-bun-toolchain.md) |
 | 语言 | TypeScript（strict） | — |
 | WASM | Rust + 手写 C ABI（不用 wasm-bindgen） | [ADR-0003](docs/adr/0003-rust-wasm-handwritten-c-abi.md) |
-| 渲染 | **统一 Renderer API + 多后端**（WebGPU 优先 / WebGL2 降级 / Null），RenderTarget 统一抽象 | [ADR-0001](docs/adr/0001-rendertarget-as-core-abstraction.md)、[ADR-0007](docs/adr/0007-unified-renderer-multi-backend.md) |
+| 渲染 | **统一 Renderer API + 多后端**（WebGPU 优先 / WebGL2 降级 / Null），RenderTarget 统一抽象；跨后端 2D/3D 坐标与 builtin 语义见 ADR-0026/0038 | [ADR-0001](docs/adr/0001-rendertarget-as-core-abstraction.md)、[ADR-0007](docs/adr/0007-unified-renderer-multi-backend.md) |
 | 着色器 | **WGSL 单一来源**，GLSL ES 3.00 由构建期转译 | [ADR-0008](docs/adr/0008-wgsl-single-source.md) |
-| 平台服务 | account / ads / commerce / update / remote-assets / compliance / social / analytics。**P0–P3 只落接口，实现推迟到 P4/P5** | [ADR-0009](docs/adr/0009-platform-services-layer.md)、[ADR-0012](docs/adr/0012-distribution-channel.md)、[ADR-0013](docs/adr/0013-commercialization-interface-only.md) |
+| 平台服务 | account / ads / commerce / update / remote-assets / compliance / social / analytics / gameplay-state。**P0–P3 只落接口，实现推迟到 P4/P5** | [ADR-0009](docs/adr/0009-platform-services-layer.md)、[ADR-0012](docs/adr/0012-distribution-channel.md)、[ADR-0013](docs/adr/0013-commercialization-interface-only.md) |
 | 项目结构 | 强制目录约定 + UID/path 双轨 + 规范化 JSON | [ADR-0010](docs/adr/0010-project-structure-convention.md) |
 | Android | WebView + WebGPU 优先；原生 wgpu 为条件触发的升级路径 | [ADR-0011](docs/adr/0011-android-native-render-escalation.md) |
 | 数据 Schema | JSON Schema 单一事实来源 | [ADR-0005](docs/adr/0005-json-schema-single-source.md) |

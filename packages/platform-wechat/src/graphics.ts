@@ -5,6 +5,7 @@
  * - 只通过注入的 `WeChatRuntime` 获取 Canvas / Image / GPU 入口 / 屏幕信息；
  * - `getScreenCanvas()` 首次调用 `runtime.createCanvas()` 并缓存唯一上屏 Canvas
  *   （镜像核实：`createCanvas()` 首次返回上屏画布，之后都是离屏画布）；
+ *   `createCanvas(w,h)` 申请离屏画布前先确保上屏已缓存，避免调用顺序反转时抢占上屏画布；
  * - 上屏 / 离屏 Canvas 以薄包装对象满足 `CanvasLike`，不修改原生 Canvas 对象；
  *   原生对象经 `unwrapWeChatCanvas()` 可取回；
  * - `createGraphicsContext()` 只返回 `{ kind, raw }`（原生上下文），不伪造
@@ -226,6 +227,10 @@ export class WeChatGraphicsPlatform implements GraphicsPlatform {
         { width, height },
       );
     }
+
+    // 微信 createCanvas() 首次调用返回唯一上屏画布：申请离屏画布前必须先锁定上屏，
+    // 否则调用方先 createCanvas() 再 getScreenCanvas() 会把离屏画布误缓存为上屏。
+    this.getScreenCanvas();
 
     let raw: unknown;
     try {

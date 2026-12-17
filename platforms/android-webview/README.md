@@ -7,7 +7,7 @@
 - `MainActivity.kt`：全屏承载 `WebView`，加载 APK 内置 `assets/vento/index.html`，配置安全设置与导航白名单，把生命周期 / 尺寸 / 低内存 / 返回键事件经 `evaluateJavascript` 分发到页面 `window.__ventoHost`。
 - `VentoBridge.kt`：`@JavascriptInterface` 对象 `window.__ventoAndroid`，提供屏幕信息、应用私有目录文件、SharedPreferences 存储、配额、退出等能力。
 - `assets/vento/index.html`：占位页 + 最小 `window.__ventoHost` 事件 hub 骨架；**不包含游戏或引擎产物**。
-- Gradle 配置与 Manifest：只使用 Android 平台 API（`android.app.Activity` / `android.webkit.WebView` / `org.json`），**无 AndroidX、无第三方依赖**。
+- Gradle 配置与 Manifest：应用代码只使用 Android 平台 API（`android.app.Activity` / `android.webkit.WebView` / `org.json`），**无 AndroidX、无第三方运行时应用库**。构建期仍依赖 Android Gradle Plugin 8.7.3 与 Kotlin Gradle Plugin 2.0.21（见根 `AGENTS.md` §7 依赖登记；二者不进入 APK 运行时类路径）。
 
 > **证据等级：等级 0（仅文件存在与静态审查）**。本机没有 Gradle，未执行 `assembleDebug`，未在模拟器或真机运行；**未在 Android SDK / 真机验证**。**模拟器 / 静态审查通过 ≠ 真机通过**。真实构建与真机验证清单见下文。
 
@@ -190,7 +190,7 @@ const bridge = {
 | `minSdk` | `26` | 未在 API 26 设备验证 |
 | Java / Kotlin JVM target | `17` | 需本机 JDK 17 与 Gradle 兼容 |
 | Gradle | **未提供 wrapper**，依赖本机 Gradle | 本机 `gradle` 不在 PATH，未构建 |
-| 依赖 | 无（仅 Android 平台 API + `org.json`） | 无第三方 / 无 AndroidX |
+| 运行时应用依赖 | 无（仅 Android 平台 API + `org.json`） | 无第三方运行时库 / 无 AndroidX；构建期有 AGP 8.7.3 + KGP 2.0.21（见 AGENTS §7） |
 
 本机环境检查（2026-12-16）：`gradle` 不在 PATH；`java` / `javac` 存在；`ANDROID_HOME` / `ANDROID_SDK_ROOT` 未设置；`~/Library/Android/sdk` 目录存在但未执行任何构建。未来在具备 Android SDK + Gradle 的环境可尝试（**以下命令未在本机执行**）：
 

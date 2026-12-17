@@ -2,7 +2,7 @@
 
 > 文档版本：0.30.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1 进行中（2D 渲染与输入、微信 bundler spike、WebGPU 边界/探测/资源管线/设备帧与绘制/真实异步回读、真实 WebGPU 2D Demo 26/26 与 WebGL2 golden 0 差异、mipmap 生成、`writeTexture` 帧内 COW、真实双后端环境 Demo 36/36、音频/输入平台接口、PC Web Demo 27/27 已完成；手机 H5/微信真机验证、context restore、R8/RG8 真实驱动 mipmap 验证未完成）；P2 资源管线核心与验收级集成已完成（`@ventogame/assets`、`asset-compiler`、`@ventogame/remote-assets` 本地 HTTP/FS spike 49/49、`@ventogame/assets-graphics` 上传适配器、30 轮场景切换与回滚/版本/预算/续传集成；生产化平台持久化存储适配器、Studio/热更新后置）；P3 动态环境系统已完成核心与真实双后端 Demo（`@ventogame/environment`、`@ventogame/environment-renderer`、`@ventogame/environment-audio`；真实 headless Chrome WebGL2+WebGPU 五预设 0 差异 36/36，等级 2 本机，非真机/微信；实例化粒子/真实音频播放/真机未验证）；P4 武侠 RPG 业务框架、商业化运行时与视觉验收已完成核心/Headless 与真实双后端 Demo（`@ventogame/rpg`、`@ventogame/engine` AdState、`@ventogame/core` RewardGuard、`@ventogame/agent-sdk` ads Schema 校验、`@ventogame/channel-contract`/`channel-mock`/`channel-wechat` 同组广告契约、`@ventogame/text`、`@ventogame/renderer-tilemap`、`@ventogame/renderer-2d` SpriteAnimation；Headless 全流程 168 项、商业化 Headless 示例 22 项、WeChat 适配器 fake SDK 等级 1；真实 headless Chrome WebGPU+WebGL2 RPG 视觉 Demo 6 阶段 41/41、tolerance 0 零差异，等级 2 本机，非真机/微信；真机广告/服务端奖励校验未验证）；P5 部分落地（`@ventogame/platform-wechat` 注入式运行时边界/WebGL2 默认/WebGPU 实验开关 65 项 fake runtime；`@ventogame/packager` + `vento build` 目标矩阵/分包 `game.json`/预算/清单 90 项，项目 Schema 新增 `targets`；可选 WASM 寻路模块 `@ventogame/wasm-path` 23 项，宿主机加速 1.07x–1.37x 低于 2x 门槛未启用；真机 Android/微信/抖音、真实胶水层、二进制打包与目标平台 WASM 基准未完成；Android WebView 适配器 86 项 fake/静态 + Kotlin 容器骨架等级 0 未编译未真机；P6 3D 基础 `@ventogame/renderer-3d` 70 项 Null/fake + 最小 glTF/GLB + mesh-lit WGSL 等级 1，未真实浏览器/双后端像素验证，阴影/蒙皮/动画/2D+3D 混合与武侠 Demo 3D 未做）**，详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1–P6 主体已落地，真机验收与部分 L1+/P6 剩余项待做**。P1：WebGL2/WebGPU L0 双后端、2D 渲染/输入、Browser/WebGPU raw context、真实双后端 Demo 与 golden 0 差异（本机 headless Chrome；WebGPU Demo 26/26，screen probe 已收窄为 present 前读回且修复后本机 3/3 复跑，不等于真机稳定性）；P2：资源核心/编译/远程包/上传适配器与 30 轮场景切换验收；P3：环境系统核心/渲染/音频与真实双后端 36/36；P4：RPG/商业化/文字/瓦片/动画与 41/41 视觉 Demo；P5：微信与 Android WebView 适配器、打包器、可选 WASM（等级 1/容器等级 0，真机未验证）；P6：3D 基础等级 1，ADR-0038 已修正 3D 跨后端坐标/剔除与 builtin 语义（fake 等级 1，真实浏览器 3D 像素未验证）。详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 
@@ -71,6 +71,7 @@
 | [0035](adr/0035-p5-platform-packager-wasm.md) | **P5 平台适配器、分包打包器与可选 WASM 寻路模块** | 已生效（等级 1，2026-12-16） |
 | [0036](adr/0036-p5-android-webview.md) | **P5 Android WebView Platform Adapter 与容器骨架** | 已生效（适配器等级 1/容器等级 0，2026-12-16） |
 | [0037](adr/0037-p6-3d-foundation.md) | **P6 3D 渲染基础（`@ventogame/renderer-3d`）** | 已生效（等级 1，2026-12-16） |
+| [0038](adr/0038-cross-backend-3d-coordinates-and-builtin-semantics.md) | **3D 跨后端坐标/剔除修正与 builtin 语义统一** | 已生效（2026-12-17） |
 
 ## 文档状态标记
 
@@ -133,7 +134,8 @@ docs/
 │   ├── 0034-p4-text-and-tilemap-rendering.md
 │   ├── 0035-p5-platform-packager-wasm.md
 │   ├── 0036-p5-android-webview.md
-│   └── 0037-p6-3d-foundation.md
+│   ├── 0037-p6-3d-foundation.md
+│   └── 0038-cross-backend-3d-coordinates-and-builtin-semantics.md
 ├── platform/
 │   ├── wechat-minigame.md         微信小游戏（已核验，官方文档）
 │   ├── douyin-minigame.md         抖音小游戏（部分已核验）

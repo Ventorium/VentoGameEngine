@@ -8,11 +8,13 @@
  *   而不是 `ReferenceError`。
  * - 不把 DOM 当作通用能力：浏览器没有的能力（packageFiles / userFileSystem /
  *   subpackages）如实为 false，对应方法返回 `CAPABILITY_UNAVAILABLE`。
- * - 不伪造能力：本切片**不实现 WebGPU 后端**，`probeGPU()` 只如实报告
- *   `navigator.gpu` 是否存在；`createGraphicsContext(canvas, 'webgpu')` 恒为
- *   null，只有 WebGL2 真正创建上下文。
+ * - 不伪造能力：`probeGPU()` 如实报告 `navigator.gpu` 是否存在；
+ *   `createGraphicsContext(canvas, 'webgpu')` 在 GPU 入口存在时创建真实
+ *   `GPUCanvasContext`（`canvas.getContext('webgpu')`），否则返回 null（ADR-0038）。
+ *   本模块只提供 raw 上下文，不创建/configure 设备——由上层 `WebGPUDevice` 按
+ *   WebGPU NDC / 设备语义处理，平台不反向依赖 graphics。
  * - 模块不依赖 `@ventogame/graphics`：`createGraphicsContext` 返回 `{ kind, raw }`，
- *   `raw` 为平台原生对象（`unknown`），由上层适配为 `WebGL2Context`。
+ *   `raw` 为平台原生对象（`unknown`），由上层适配。
  */
 
 import { EngineError, SystemClock, type Clock, type Unsubscribe } from '@ventogame/core';
@@ -86,7 +88,7 @@ export interface BrowserDocumentLike {
 }
 
 export interface BrowserNavigatorLike {
-  /** 浏览器 WebGPU 入口（`navigator.gpu`）；仅探测，不在此切片适配。 */
+  /** 浏览器 WebGPU 入口（`navigator.gpu`）；用于探测与创建 webgpu 上下文。 */
   readonly gpu?: unknown;
   readonly userAgent?: string;
   /** 触摸点数量；> 0 时作为 touch / multiTouch 能力依据之一。 */
@@ -1218,8 +1220,12 @@ class BrowserGraphicsPlatform implements GraphicsPlatform {
     options?: GraphicsContextOptions,
   ): GraphicsContextLike | null {
     if (preferred === 'webgpu') {
-      // 本切片不实现 WebGPU 后端（无 WebGPU 上下文适配）；不得返回伪造句柄。
-      return null;
+      // ADR-0038：接通 WebGPU raw 入口（与 WebGL2 对称）。先确认 navigator.gpu 存在，
+      // 避免在不支持的平台触碰 Canvas；返回原生 GPUCanvasContext，由上层适配 / configure。
+      if (this.probeGPU() === null) return null;
+      const raw = canvas.getContext('webgpu');
+      if (raw === null || raw === undefined) return null;
+      return { kind: 'webgpu', raw };
     }
     if (preferred === 'webgl2') {
       const raw = canvas.getContext('webgl2', options);

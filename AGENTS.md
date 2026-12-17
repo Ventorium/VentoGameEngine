@@ -156,8 +156,12 @@ VentoGame 是**自研**轻量级跨平台游戏引擎。
 | 依赖 | 用途 | 许可证 | 引入范围 | 审查日期 |
 |---|---|---|---|---|
 | naga 31.0.1 | 构建期 WGSL → GLSL ES 3.00 转译（`tools/shader-compiler`，ADR-0008） | MIT OR Apache-2.0（`cargo info naga@31.0.1` / crates.io 元数据核验） | **仅构建期工具链**（host binary），不进入运行时/小游戏包体 | 2026-12-15 |
+| typescript（`package.json` 声明 ^5.7.3，锁文件 5.9.3） | TS 类型检查 / 构建（`tsc --noEmit`） | Apache-2.0（TypeScript 官方发布许可） | **仅构建期 devDependency**，不进入运行时 | 2026-12-17 |
+| @types/bun（^1.2.4，锁文件 1.4.5） | Bun 运行时类型声明（devDependency） | MIT（DefinitelyTyped / bun-types 发布许可） | **仅构建期 devDependency** | 2026-12-17 |
+| Android Gradle Plugin 8.7.3（AGP，`platforms/android-webview/build.gradle.kts`） | Android WebView 容器构建插件（ADR-0036） | Apache-2.0（Google Android Tools 发布许可） | **仅 Android 容器构建期插件**，不进入引擎运行时 / 小游戏包体；容器骨架等级 0（未编译） | 2026-12-17 |
+| Kotlin Gradle Plugin 2.0.21（`org.jetbrains.kotlin.android`） | Kotlin 容器源码编译插件（ADR-0036） | Apache-2.0（JetBrains Kotlin 发布许可） | **仅 Android 容器构建期插件**，不进入引擎运行时 / 小游戏包体 | 2026-12-17 |
 
-> 说明：naga 是 `tools/shader-compiler` 的唯一直接第三方依赖；其传递依赖由 `Cargo.lock` 锁定，`cargo metadata` 核验均为宽松许可（MIT / Apache-2.0 / BSD-2-Clause / Zlib / Unicode-3.0），仅在构建期使用。
+> 说明：naga 是 `tools/shader-compiler` 的唯一直接第三方依赖；其传递依赖由 `Cargo.lock` 锁定，`cargo metadata` 核验均为宽松许可（MIT / Apache-2.0 / BSD-2-Clause / Zlib / Unicode-3.0），仅在构建期使用。TS / Bun 类型为 workspace 根 `devDependencies`；AGP / KGP 仅用于 `platforms/android-webview/` 独立构建，其版本在 `build.gradle.kts` 声明、未引入 AndroidX 等运行时库。许可证结论来自官方发布元数据，Android 相关插件尚未实际解析依赖树（容器等级 0，未编译），标记 `待核验` 于真机构建时复核。
 
 ## 8. 记忆与进度
 

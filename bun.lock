@@ -13,6 +13,43 @@
       "name": "@ventogame/agent-sdk",
       "version": "0.1.0",
     },
+    "packages/assets": {
+      "name": "@ventogame/assets",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+      },
+    },
+    "packages/assets-graphics": {
+      "name": "@ventogame/assets-graphics",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/assets": "workspace:*",
+        "@ventogame/core": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+      },
+    },
+    "packages/channel-contract": {
+      "name": "@ventogame/channel-contract",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/platform-services": "workspace:*",
+      },
+    },
+    "packages/channel-mock": {
+      "name": "@ventogame/channel-mock",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/platform-services": "workspace:*",
+      },
+    },
+    "packages/channel-wechat": {
+      "name": "@ventogame/channel-wechat",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/platform-services": "workspace:*",
+      },
+    },
     "packages/core": {
       "name": "@ventogame/core",
       "version": "0.1.0",
@@ -26,10 +63,51 @@
         "@ventogame/scene": "workspace:*",
       },
     },
+    "packages/environment": {
+      "name": "@ventogame/environment",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+      },
+    },
+    "packages/environment-audio": {
+      "name": "@ventogame/environment-audio",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/environment": "workspace:*",
+        "@ventogame/platform": "workspace:*",
+      },
+    },
+    "packages/environment-renderer": {
+      "name": "@ventogame/environment-renderer",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/environment": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+      },
+    },
     "packages/graphics": {
       "name": "@ventogame/graphics",
       "version": "0.1.0",
       "dependencies": {
+        "@ventogame/core": "workspace:*",
+      },
+    },
+    "packages/input": {
+      "name": "@ventogame/input",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/platform": "workspace:*",
+      },
+    },
+    "packages/packager": {
+      "name": "@ventogame/packager",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/agent-sdk": "workspace:*",
         "@ventogame/core": "workspace:*",
       },
     },
@@ -40,9 +118,64 @@
         "@ventogame/core": "workspace:*",
       },
     },
+    "packages/platform-android-webview": {
+      "name": "@ventogame/platform-android-webview",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/platform": "workspace:*",
+      },
+    },
     "packages/platform-services": {
       "name": "@ventogame/platform-services",
       "version": "0.1.0",
+    },
+    "packages/platform-wechat": {
+      "name": "@ventogame/platform-wechat",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/platform": "workspace:*",
+      },
+    },
+    "packages/remote-assets": {
+      "name": "@ventogame/remote-assets",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/platform-services": "workspace:*",
+      },
+    },
+    "packages/renderer-2d": {
+      "name": "@ventogame/renderer-2d",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+      },
+    },
+    "packages/renderer-3d": {
+      "name": "@ventogame/renderer-3d",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+      },
+    },
+    "packages/renderer-tilemap": {
+      "name": "@ventogame/renderer-tilemap",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+        "@ventogame/renderer-2d": "workspace:*",
+      },
+    },
+    "packages/rpg": {
+      "name": "@ventogame/rpg",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+      },
     },
     "packages/scene": {
       "name": "@ventogame/scene",
@@ -51,10 +184,27 @@
         "@ventogame/core": "workspace:*",
       },
     },
+    "packages/text": {
+      "name": "@ventogame/text",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
+        "@ventogame/graphics": "workspace:*",
+        "@ventogame/renderer-2d": "workspace:*",
+      },
+    },
     "packages/wasm/math": {
       "name": "@ventogame/wasm-math",
       "version": "0.1.0",
       "dependencies": {
+        "@ventogame/wasm-runtime": "workspace:*",
+      },
+    },
+    "packages/wasm/path": {
+      "name": "@ventogame/wasm-path",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ventogame/core": "workspace:*",
         "@ventogame/wasm-runtime": "workspace:*",
       },
     },
@@ -70,19 +220,57 @@
 
     "@ventogame/agent-sdk": ["@ventogame/agent-sdk@workspace:packages/agent-sdk"],
 
+    "@ventogame/assets": ["@ventogame/assets@workspace:packages/assets"],
+
+    "@ventogame/assets-graphics": ["@ventogame/assets-graphics@workspace:packages/assets-graphics"],
+
+    "@ventogame/channel-contract": ["@ventogame/channel-contract@workspace:packages/channel-contract"],
+
+    "@ventogame/channel-mock": ["@ventogame/channel-mock@workspace:packages/channel-mock"],
+
+    "@ventogame/channel-wechat": ["@ventogame/channel-wechat@workspace:packages/channel-wechat"],
+
     "@ventogame/core": ["@ventogame/core@workspace:packages/core"],
 
     "@ventogame/engine": ["@ventogame/engine@workspace:packages/engine"],
 
+    "@ventogame/environment": ["@ventogame/environment@workspace:packages/environment"],
+
+    "@ventogame/environment-audio": ["@ventogame/environment-audio@workspace:packages/environment-audio"],
+
+    "@ventogame/environment-renderer": ["@ventogame/environment-renderer@workspace:packages/environment-renderer"],
+
     "@ventogame/graphics": ["@ventogame/graphics@workspace:packages/graphics"],
+
+    "@ventogame/input": ["@ventogame/input@workspace:packages/input"],
+
+    "@ventogame/packager": ["@ventogame/packager@workspace:packages/packager"],
 
     "@ventogame/platform": ["@ventogame/platform@workspace:packages/platform"],
 
+    "@ventogame/platform-android-webview": ["@ventogame/platform-android-webview@workspace:packages/platform-android-webview"],
+
     "@ventogame/platform-services": ["@ventogame/platform-services@workspace:packages/platform-services"],
+
+    "@ventogame/platform-wechat": ["@ventogame/platform-wechat@workspace:packages/platform-wechat"],
+
+    "@ventogame/remote-assets": ["@ventogame/remote-assets@workspace:packages/remote-assets"],
+
+    "@ventogame/renderer-2d": ["@ventogame/renderer-2d@workspace:packages/renderer-2d"],
+
+    "@ventogame/renderer-3d": ["@ventogame/renderer-3d@workspace:packages/renderer-3d"],
+
+    "@ventogame/renderer-tilemap": ["@ventogame/renderer-tilemap@workspace:packages/renderer-tilemap"],
+
+    "@ventogame/rpg": ["@ventogame/rpg@workspace:packages/rpg"],
 
     "@ventogame/scene": ["@ventogame/scene@workspace:packages/scene"],
 
+    "@ventogame/text": ["@ventogame/text@workspace:packages/text"],
+
     "@ventogame/wasm-math": ["@ventogame/wasm-math@workspace:packages/wasm/math"],
+
+    "@ventogame/wasm-path": ["@ventogame/wasm-path@workspace:packages/wasm/path"],
 
     "@ventogame/wasm-runtime": ["@ventogame/wasm-runtime@workspace:packages/wasm/runtime"],
 

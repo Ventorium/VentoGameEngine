@@ -50,6 +50,10 @@ P5 需要：微信小游戏 Platform Adapter（第一阶段 WebGL2 默认、WebG
 - 聚焦测试：platform-wechat 65 项、packager+CLI 90 项、wasm-path 23 项；全量 `bun test` **2977 pass / 0 fail（153 文件）**，`bun run typecheck` 通过，`bun run check:schema-types` 通过，`bun run tools/build-wasm.ts path` / `cargo test --workspace` / `bun run tools/bench-wasm-path.ts` 实际运行通过（数字见上）。
 - **证据等级 1**：fake runtime/fake SDK/临时项目/宿主机基准；不是微信开发者工具、真机、Web 浏览器目标实测或平台性能基线。P5 真机验收项（同一项目运行 Web/Android/微信、抖音兼容、真机清单、Android P95/P99）仍未完成。
 
+## 实现修正（2026-12-17）
+
+- `@ventogame/platform-wechat` 的 `createCanvas(width, height)` 申请离屏画布前先调用 `getScreenCanvas()` 锁定唯一上屏画布，防止调用顺序反转时首次 `runtime.createCanvas()` 被误当作离屏缓存。新增反向顺序回归测试；不改变“首次 createCanvas 返回上屏画布”的平台事实。
+
 ## 后续
 
 - 微信真实胶水层 + 真机验证清单（`docs/platform/wechat-minigame.md` §12）；Android WebView Kotlin 容器 + AdMob 桥接与 P95/P99 基线；抖音官方文档核验与适配器；WeChat 渠道登录/更新/合规/开放数据域/远程资源实现；完整资源/二进制/shader 打包与 `game.js`；Web 门户渠道构建变体；WASM 目标平台基准（≥2x 才启用）；Studio/P6 3D/P7 待后续。

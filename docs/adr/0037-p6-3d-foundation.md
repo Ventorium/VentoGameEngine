@@ -2,7 +2,7 @@
 
 - 状态：已生效（等级 1：Null/fake GL/WebGPU 单测；真实浏览器/双后端像素未验证）
 - 日期：2026-12-16
-- 相关：[07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[01-render-target.md](../architecture/01-render-target.md)、[ADR-0019](0019-renderer-l0-draw-contract.md)、[ADR-0026](0026-cross-backend-2d-coordinates.md)
+- 相关：[07-graphics-abstraction.md](../architecture/07-graphics-abstraction.md)、[01-render-target.md](../architecture/01-render-target.md)、[ADR-0019](0019-renderer-l0-draw-contract.md)、[ADR-0026](0026-cross-backend-2d-coordinates-and-webgpu-device-semantics.md)
 
 ## 背景
 

@@ -450,16 +450,33 @@ describe('BrowserGraphicsPlatform：GPU 探测与上下文', () => {
     expect(unavailable.contextCalls).toEqual([{ contextId: 'webgl2', options: undefined }]);
   });
 
-  test('createGraphicsContext("webgpu") 不伪造能力：始终返回 null 且不调用 getContext', () => {
+  test('createGraphicsContext("webgpu")：GPU 入口存在时返回真实 GPUCanvasContext raw；无 GPU 入口时不触碰 Canvas', () => {
     const env = createEnv();
     const gpu = { marker: 'navigator.gpu' };
-    const platform = new BrowserPlatform({ ...env.options, navigator: { gpu } });
-    const canvas = new FakeCanvas();
-    canvas.setContextResult('webgpu', { marker: 'unadapted-webgpu-context' });
 
-    expect(platform.graphics.probeGPU()).toEqual({ raw: gpu });
-    expect(platform.graphics.createGraphicsContext(canvas, 'webgpu')).toBeNull();
-    expect(canvas.contextCalls).toEqual([]);
+    // 有 GPU 入口：调用 canvas.getContext('webgpu') 并返回 { kind, raw }。
+    const withGpu = new BrowserPlatform({ ...env.options, navigator: { gpu } });
+    const canvas = new FakeCanvas();
+    const rawContext = { marker: 'webgpu-canvas-context' };
+    canvas.setContextResult('webgpu', rawContext);
+    expect(withGpu.graphics.probeGPU()).toEqual({ raw: gpu });
+    expect(withGpu.graphics.createGraphicsContext(canvas, 'webgpu')).toEqual({
+      kind: 'webgpu',
+      raw: rawContext,
+    });
+    expect(canvas.contextCalls).toContainEqual({ contextId: 'webgpu', options: undefined });
+
+    // GPU 入口不存在：返回 null，且不调用 getContext（不在不支持的平台伪造/触碰）。
+    const noGpu = new BrowserPlatform(env.options);
+    const canvas2 = new FakeCanvas();
+    canvas2.setContextResult('webgpu', rawContext);
+    expect(noGpu.graphics.createGraphicsContext(canvas2, 'webgpu')).toBeNull();
+    expect(canvas2.contextCalls).toEqual([]);
+
+    // GPU 入口存在但 getContext 返回 null：如实返回 null。
+    const canvas3 = new FakeCanvas();
+    canvas3.setContextResult('webgpu', null);
+    expect(withGpu.graphics.createGraphicsContext(canvas3, 'webgpu')).toBeNull();
   });
 });
 
