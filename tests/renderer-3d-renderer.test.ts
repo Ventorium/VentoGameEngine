@@ -671,6 +671,20 @@ describe('WebGL2（fake GL + 真实 naga GLSL）：MeshLitRenderer', () => {
 });
 
 describe('Null（headless）渲染帧与统计', () => {
+  test('跨 device 使用 MeshGpuResource 在 render 前显式拒绝（句柄是 device 本地资源）', () => {
+    const owner = new NullGraphicsDevice({ screenWidth: 64, screenHeight: 64 });
+    const other = new NullGraphicsDevice({ screenWidth: 64, screenHeight: 64 });
+    const mesh = uploadMesh(owner, createBoxMesh());
+    const renderer = new MeshLitRenderer(other, { shader: meshLitShaderFromWgsl(MESH_LIT_WGSL) });
+    const error = expectEngineError(
+      () => framePass(other, (pass) => renderer.render(pass, makeScene(), [{ mesh }])),
+      'INVALID_ARGUMENT',
+    );
+    expect(error.message).toContain('另一个 GraphicsDevice');
+    renderer.dispose();
+    mesh.dispose();
+  });
+
   test('GLSL / WGSL 两种变体均可经 Null 设备渲染一帧，设备统计与 renderer 统计一致', () => {
     for (const shader of [glslShader, meshLitShaderFromWgsl(MESH_LIT_WGSL)]) {
       const device = new NullGraphicsDevice({ screenWidth: 640, screenHeight: 360 });

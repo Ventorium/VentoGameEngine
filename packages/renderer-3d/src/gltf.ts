@@ -480,6 +480,7 @@ function readAccessorInfo(
   expectedComponentTypes: readonly number[],
   expectedCount: number | undefined,
   hint: string,
+  disallowByteStride = false,
 ): AccessorInfo {
   const index = asNonNegativeInteger(accessorIndex, path, hint);
   if (index >= context.accessorsRaw.length) {
@@ -503,6 +504,13 @@ function readAccessorInfo(
     );
   }
   const view = context.bufferViews[bufferViewIndex]!;
+  if (disallowByteStride && view.byteStride !== undefined) {
+    invalid(
+      `${path}`,
+      '索引 accessor 引用的 bufferView 不得声明 byteStride（glTF 2.0）',
+      hint,
+    );
+  }
   const componentType = asNonNegativeInteger(
     accessor['componentType'],
     `${accessorPath}.componentType`,
@@ -550,6 +558,14 @@ function readAccessorInfo(
     invalid(
       `${accessorPath}`,
       `bufferView.byteStride ${stride} 小于元素大小 ${elementSize}`,
+      ACCESSOR_HINT,
+    );
+  }
+  // glTF 2.0：byteStride 必须是 componentType 字节大小的整数倍；否则后续元素会错位读取。
+  if (stride % componentSize !== 0) {
+    invalid(
+      `${accessorPath}`,
+      `bufferView.byteStride ${stride} 未按 componentType 字节大小 ${componentSize} 对齐`,
       ACCESSOR_HINT,
     );
   }
@@ -635,6 +651,7 @@ function readIndexAccessor(
     [COMPONENT_UNSIGNED_BYTE, COMPONENT_UNSIGNED_SHORT, COMPONENT_UNSIGNED_INT],
     undefined,
     hint,
+    true,
   );
   if (info.count === 0 || info.count % 3 !== 0) {
     invalid(

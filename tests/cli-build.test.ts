@@ -281,6 +281,26 @@ describe('vento build：成功路径', () => {
     expect(await snapshotSource(dir)).toEqual(before);
   });
 
+  test('重建输出目录：旧产物被清理、用户文件保留、无 staging 残留', async () => {
+    const dir = await makeProject({ bundles: [bundleFile('main')] });
+    const parent = await makeTempDir('vento-cli-atomic-');
+    const outDir = join(parent, 'out');
+    await mkdir(outDir, { recursive: true });
+    await writeFile(join(outDir, 'game.json'), '{"stale":true}', 'utf8');
+    await writeFile(join(outDir, 'build-manifest.json'), '{"stale":true}', 'utf8');
+    await writeFile(join(outDir, 'remote-bundles.json'), '{"stale":true}', 'utf8');
+    await writeFile(join(outDir, 'user-notes.txt'), 'keep', 'utf8');
+
+    const result = run(dir, ['build', '--project', dir, '--target', 'web', '--out', outDir, '--json']);
+    expect(result.code).toBe(0);
+    expect(existsSync(join(outDir, 'game.json'))).toBe(false);
+    const manifest = JSON.parse(await readFile(join(outDir, 'build-manifest.json'), 'utf8')) as Record<string, unknown>;
+    expect(manifest['stale']).toBeUndefined();
+    expect(await readFile(join(outDir, 'user-notes.txt'), 'utf8')).toBe('keep');
+    const leftovers = (await readdir(parent)).filter((name) => name.startsWith('.vento-build-'));
+    expect(leftovers).toEqual([]);
+  });
+
   test('浏览器目标 browser+none：不生成 game.json，预算无平台限制', async () => {
     const dir = await makeProject({
       bundles: [bundleFile('main', { estimatedBytes: 555 })],

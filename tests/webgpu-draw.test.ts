@@ -85,6 +85,7 @@ interface PipelineOptions {
   readonly bindGroupLayouts?: readonly BindGroupLayoutHandle[];
   readonly vertexBuffers?: Parameters<WebGPUDevice['createRenderPipeline']>[0]['vertexBuffers'];
   readonly depthFormat?: 'Depth16' | 'Depth24' | 'Depth24Stencil8';
+  readonly colorFormat?: 'RGBA8' | 'R8';
 }
 
 function createPipeline(gpu: WebGPUDevice, options: PipelineOptions = {}): PipelineHandle {
@@ -110,6 +111,7 @@ function createPipeline(gpu: WebGPUDevice, options: PipelineOptions = {}): Pipel
       ? {}
       : { bindGroupLayouts: options.bindGroupLayouts }),
     ...(options.depthFormat === undefined ? {} : { depthFormat: options.depthFormat }),
+    ...(options.colorFormat === undefined ? {} : { colorFormat: options.colorFormat }),
     vertexBuffers: options.vertexBuffers ?? [
       {
         slot: 0,
@@ -848,6 +850,20 @@ describe('G4b-2a — PassEncoder：管线 / BindGroup / 缓冲区 / viewport / s
     gpu.abortFrame(encoder);
   });
 
+  test('setPipeline 目标格式校验：颜色 / 深度格式必须与 Pass 目标一致（不依赖驱动隐式转换）', () => {
+    const { gpu, target } = setupBasicDraw();
+    const encoder = gpu.beginFrame();
+    const pass = encoder.beginPass({ targets: [target.id] });
+    const wrongColor = createPipeline(gpu, { colorFormat: 'R8' }) as PipelineHandle;
+    expectEngineError(() => pass.setPipeline(wrongColor), 'INVALID_ARGUMENT');
+    const wrongDepth = createPipeline(gpu, { depthFormat: 'Depth24' }) as PipelineHandle;
+    expectEngineError(() => pass.setPipeline(wrongDepth), 'INVALID_ARGUMENT');
+    const matching = createPipeline(gpu);
+    pass.setPipeline(matching);
+    encoder.endPass();
+    gpu.abortFrame(encoder);
+  });
+
   test('setBindGroup 校验：索引范围 / 管线布局不匹配 / 未知或已销毁 / 错误类型；允许在 setPipeline 前绑定', () => {
     const { fake, gpu, target, group, layout, vertexBuffer } = setupBasicDraw();
     const otherLayout = gpu.createBindGroupLayout({ entries: [] });
@@ -1024,16 +1040,21 @@ describe('G4b-2a — PassEncoder：管线 / BindGroup / 缓冲区 / viewport / s
     }
     expect(passCallsFor(fake, pass, 'setScissorRect')).toHaveLength(before);
 
-    // 合法整数（含 0 宽高、上界 0xFFFFFFFF）原样传入。
+    // 超出目标尺寸的整数矩形显式拒绝（16x16 目标），不静默裁剪、不调用原生。
+    for (const [x, y, w, h] of [
+      [0, 0, 17, 16],
+      [0, 0, 16, 17],
+      [15, 15, 2, 1],
+      [1, 1, 0xffff_ffff, 0xffff_ffff],
+    ] as const) {
+      const error = expectEngineError(() => pass.setScissorRect(x, y, w, h), 'INVALID_ARGUMENT');
+      expect(error.hint).toContain('RenderTarget 尺寸内');
+    }
+    // 合法整数（含 0 宽高、贴边矩形）原样传入。
     pass.setScissorRect(1, 2, 0, 0);
     expect(passCallsFor(fake, pass, 'setScissorRect').at(-1)?.args).toEqual([1, 2, 0, 0]);
-    pass.setScissorRect(0, 0, 0xffff_ffff, 0xffff_ffff);
-    expect(passCallsFor(fake, pass, 'setScissorRect').at(-1)?.args).toEqual([
-      0,
-      0,
-      0xffff_ffff,
-      0xffff_ffff,
-    ]);
+    pass.setScissorRect(0, 0, 16, 16);
+    expect(passCallsFor(fake, pass, 'setScissorRect').at(-1)?.args).toEqual([0, 0, 16, 16]);
     encoder.endPass();
     gpu.abortFrame(encoder);
   });

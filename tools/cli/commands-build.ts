@@ -8,8 +8,8 @@
 
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import {
   DEFAULT_SPECS_DIR,
@@ -173,20 +173,80 @@ function packagerErrorToProjectError(error: EngineError): ProjectError {
   });
 }
 
+/** packager 可能产出的全部文件名；用于清理上一次构建残留，不触碰其它用户文件。 */
+const KNOWN_ARTIFACT_NAMES: ReadonlySet<string> = new Set([
+  'game.json',
+  'build-manifest.json',
+  'remote-bundles.json',
+]);
+
+/**
+ * 先写 staging 目录，再逐文件原子 rename 到输出目录。
+ *
+ * 保证：读方不会看到半写文件；上一次构建的已知产物不会残留；其它用户文件不删除。
+ * rename 失败时尽力把已备份的旧文件恢复，最后清理 staging。
+ */
 async function writeArtifacts(outDir: string, artifacts: Readonly<Record<string, string>>): Promise<readonly string[]> {
   const names = Object.keys(artifacts).sort(compareStrings);
-  await mkdir(outDir, { recursive: true });
   for (const name of names) {
-    const content = artifacts[name];
-    if (content === undefined) {
-      continue;
-    }
     const full = resolve(outDir, name);
     const rel = relative(outDir, full);
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || basename(name) !== name) {
       throw new Error(`非法产物路径 "${name}"`);
     }
-    await writeFile(full, content, 'utf8');
+  }
+  // staging 与 outDir 同父目录，保证 rename 在同一文件系统内原子完成。
+  await mkdir(dirname(outDir), { recursive: true });
+  const staging = await mkdtemp(join(dirname(outDir), '.vento-build-'));
+  const backupDir = join(staging, '.previous');
+  const movedNew: string[] = [];
+  const movedOld: string[] = [];
+  try {
+    await mkdir(backupDir, { recursive: true });
+    for (const name of names) {
+      const content = artifacts[name];
+      if (content !== undefined) await writeFile(join(staging, name), content, 'utf8');
+    }
+    await mkdir(outDir, { recursive: true });
+    // 先备份本次会覆盖或需要清理的旧产物，再切换；失败可回滚。
+    const stale = [...new Set([...names, ...KNOWN_ARTIFACT_NAMES])].sort(compareStrings);
+    for (const name of stale) {
+      const target = join(outDir, name);
+      let exists = true;
+      try {
+        await rename(target, join(backupDir, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          exists = false;
+        } else {
+          throw error;
+        }
+      }
+      if (exists) movedOld.push(name);
+    }
+    for (const name of names) {
+      if (artifacts[name] === undefined) continue;
+      await rename(join(staging, name), join(outDir, name));
+      movedNew.push(name);
+    }
+  } catch (error) {
+    for (const name of [...movedNew].reverse()) {
+      try {
+        await rm(join(outDir, name), { force: true });
+      } catch {
+        // best-effort rollback
+      }
+    }
+    for (const name of movedOld) {
+      try {
+        await rename(join(backupDir, name), join(outDir, name));
+      } catch {
+        // best-effort rollback
+      }
+    }
+    throw error;
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
   return names;
 }

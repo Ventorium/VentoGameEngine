@@ -12,12 +12,15 @@
  *   基础库 ≥ 2.25.3 创建 WebAudioContext 后建议主动 `resume()` 一次。
  *
  * 能力如实：
- * - 能力由 runtime 是否提供 `createInnerAudioContext` / `createWebAudioContext` 决定，
- *   不实例化上下文做副作用探测；
+ * - 流式能力由 runtime 是否提供 `createInnerAudioContext` 决定（首次 `createStreamPlayer`
+ *   时才调用工厂，不实例化 InnerAudioContext）；
+ * - WebAudio 能力在构造时通过 `createWebAudioContext()` **探测一次并复用该上下文**：
+ *   工厂缺失 / 抛错 / 返回非法对象时降级为不可用（不阻断平台构造，兼容 iOS 高性能模式
+ *   不支持 WebAudio 的场景）；`bufferPlayback` 需同时具备 `destination` +
+ *   `createBufferSource` + `createGain`，`decode` 需具备 `decodeAudioData`；
  * - 只有流式能力时 `maxConcurrentVoices` 为 0（无可用的缓冲 voice 预算）；
  *   缓冲播放可用时默认 10（官方 Android 上限；可由 `maxConcurrentVoices` 覆盖）；
- * - 上下文缺少 `createBufferSource` / `createGain` / `decodeAudioData` 时对应调用抛
- *   `CAPABILITY_UNAVAILABLE`，不伪造播放器。
+ * - 上下文缺少必需方法时对应调用抛 `CAPABILITY_UNAVAILABLE`，不伪造播放器。
  *
  * 已知限制（待真机验证）：
  * - 不自动处理 iOS 高性能模式 `useWebAudioImplement` 降级、iOS 17.5+ 退后台重建、
@@ -119,6 +122,61 @@ function normalizeMaxConcurrentVoices(
   }
   if (!bufferPlayback) return 0;
   return value ?? DEFAULT_WECHAT_MAX_CONCURRENT_VOICES;
+}
+
+interface WebAudioProbeResult {
+  readonly context: WeChatWebAudioContextLike | null;
+  readonly webAudio: boolean;
+  readonly bufferPlayback: boolean;
+  readonly decode: boolean;
+}
+
+/**
+ * 构造时一次性探测 WebAudio 工厂并缓存可用上下文。
+ *
+ * 失败（工厂抛错 / 返回非对象 / 缺少 WebAudio 基本方法）一律降级为不可用，
+ * 不向上抛错阻断平台创建；后续调用按 `capabilities` 报 `CAPABILITY_UNAVAILABLE`。
+ */
+function probeWebAudio(runtime: WeChatRuntime): WebAudioProbeResult {
+  const factory = runtime.createWebAudioContext;
+  if (typeof factory !== 'function') {
+    return { context: null, webAudio: false, bufferPlayback: false, decode: false };
+  }
+  let raw: unknown;
+  try {
+    raw = factory.call(runtime);
+  } catch {
+    return { context: null, webAudio: false, bufferPlayback: false, decode: false };
+  }
+  if (!isRecord(raw)) {
+    return { context: null, webAudio: false, bufferPlayback: false, decode: false };
+  }
+  const ctx = raw as unknown as WeChatWebAudioContextLike;
+  const bufferPlayback =
+    ctx.destination !== undefined &&
+    ctx.destination !== null &&
+    typeof ctx.createBufferSource === 'function' &&
+    typeof ctx.createGain === 'function';
+  const decode = typeof ctx.decodeAudioData === 'function';
+  const webAudio = bufferPlayback || decode;
+  if (!webAudio) {
+    return { context: null, webAudio: false, bufferPlayback: false, decode: false };
+  }
+  if (typeof ctx.resume === 'function') {
+    try {
+      const result = ctx.resume();
+      if (isPromiseLike(result)) {
+        Promise.resolve(result).then(
+          () => undefined,
+          () => undefined,
+        );
+      }
+    } catch {
+      // 平台可能在缺少用户手势时拒绝 resume；镜像建议基础库 ≥ 2.25.3 主动调用一次，
+      // 这里尽力而为，不阻断上下文探测。
+    }
+  }
+  return { context: ctx, webAudio, bufferPlayback, decode };
 }
 
 class WeChatAudioStreamPlayer implements AudioStreamPlayer {
@@ -486,19 +544,17 @@ export class WeChatAudioPlatform implements AudioPlatform {
   constructor(runtime: WeChatRuntime, maxConcurrentVoicesOption?: number) {
     this.runtime = runtime;
     const streamPlayback = typeof runtime.createInnerAudioContext === 'function';
-    const hasWebAudioFactory = typeof runtime.createWebAudioContext === 'function';
-    const bufferPlayback = hasWebAudioFactory;
-    const decode = hasWebAudioFactory;
-    const webAudio = hasWebAudioFactory;
+    const probe = probeWebAudio(runtime);
+    this.context = probe.context;
     const maxConcurrentVoices = normalizeMaxConcurrentVoices(
       maxConcurrentVoicesOption,
-      bufferPlayback,
+      probe.bufferPlayback,
     );
     this.capabilities = Object.freeze({
       streamPlayback,
-      bufferPlayback,
-      decode,
-      webAudio,
+      bufferPlayback: probe.bufferPlayback,
+      decode: probe.decode,
+      webAudio: probe.webAudio,
       maxConcurrentVoices,
     });
     this.maxConcurrentVoices = maxConcurrentVoices;
@@ -552,10 +608,15 @@ export class WeChatAudioPlatform implements AudioPlatform {
   createBufferPlayer(): AudioBufferPlayer {
     this.assertNotDisposed('createBufferPlayer');
     if (!this.capabilities.bufferPlayback) {
+      const hasFactory = typeof this.runtime.createWebAudioContext === 'function';
       throw capabilityUnavailable(
         'audio.bufferPlayback',
-        'wechat runtime does not provide createWebAudioContext',
-        '注入提供 createWebAudioContext 的 WeChatRuntime（真实接入映射 createWebAudioContext，基础库 ≥ 2.19.0）',
+        hasFactory
+          ? 'wechat WebAudioContext is unusable for buffer playback (missing destination / createBufferSource / createGain)'
+          : 'wechat runtime does not provide createWebAudioContext',
+        hasFactory
+          ? '检查 WebAudioContext 是否提供 destination / createBufferSource / createGain；iOS 高性能模式不支持 WebAudio'
+          : '注入提供 createWebAudioContext 的 WeChatRuntime（真实接入映射 createWebAudioContext，基础库 ≥ 2.19.0）',
       );
     }
     let player: WeChatAudioBufferPlayer;
@@ -572,10 +633,15 @@ export class WeChatAudioPlatform implements AudioPlatform {
   async decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike> {
     this.assertNotDisposed('decodeAudioData');
     if (!this.capabilities.decode) {
+      const hasFactory = typeof this.runtime.createWebAudioContext === 'function';
       throw capabilityUnavailable(
         'audio.decode',
-        'wechat runtime does not provide WebAudioContext audio decoding',
-        '注入提供 createWebAudioContext 的 WeChatRuntime（真实接入映射 createWebAudioContext）',
+        hasFactory
+          ? 'wechat WebAudioContext does not provide decodeAudioData'
+          : 'wechat runtime does not provide WebAudioContext audio decoding',
+        hasFactory
+          ? '检查 createWebAudioContext() 返回对象是否提供 decodeAudioData；或确认微信基础库 ≥ 2.19.0'
+          : '注入提供 createWebAudioContext 的 WeChatRuntime（真实接入映射 createWebAudioContext）',
       );
     }
     if (!isArrayBufferLike(data)) {
@@ -676,45 +742,11 @@ export class WeChatAudioPlatform implements AudioPlatform {
 
   private requireWebAudioContext(): WeChatWebAudioContextLike {
     if (this.context !== null) return this.context;
-    const factory = this.runtime.createWebAudioContext;
-    if (typeof factory !== 'function') {
-      throw capabilityUnavailable(
-        'audio.webAudio',
-        'wechat runtime does not provide createWebAudioContext',
-        '注入提供 createWebAudioContext 的 WeChatRuntime（真实接入映射 createWebAudioContext）',
-      );
-    }
-    let raw: unknown;
-    try {
-      raw = factory.call(this.runtime);
-    } catch (err) {
-      throw new EngineError('INTERNAL', `failed to create WebAudioContext: ${errorMessage(err)}`, {
-        cause: err,
-        hint: '检查微信基础库版本（≥ 2.19.0）与音频设备状态；iOS 高性能模式可能限制 WebAudio',
-      });
-    }
-    if (!isRecord(raw)) {
-      throw new EngineError('INTERNAL', 'wechat runtime.createWebAudioContext() did not return an object', {
-        hint: 'createWebAudioContext 应返回带 destination / createBufferSource / createGain / decodeAudioData 的对象',
-      });
-    }
-    const ctx = raw as unknown as WeChatWebAudioContextLike;
-    if (typeof ctx.resume === 'function') {
-      try {
-        const result = ctx.resume();
-        if (isPromiseLike(result)) {
-          Promise.resolve(result).then(
-            () => undefined,
-            () => undefined,
-          );
-        }
-      } catch {
-        // 平台可能在缺少用户手势时拒绝 resume；镜像建议基础库 ≥ 2.25.3 主动调用一次，
-        // 这里尽力而为，不阻断上下文创建，真实恢复策略由上层 / 后续切片处理。
-      }
-    }
-    this.context = ctx;
-    return ctx;
+    throw capabilityUnavailable(
+      'audio.webAudio',
+      'wechat runtime does not provide a usable WebAudioContext',
+      '注入提供 createWebAudioContext 且返回带 destination / createBufferSource / createGain / decodeAudioData 的 WeChatRuntime（基础库 ≥ 2.19.0）；iOS 高性能模式不支持 WebAudio',
+    );
   }
 
   private assertNotDisposed(operation: string): void {

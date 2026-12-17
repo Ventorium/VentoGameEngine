@@ -84,6 +84,15 @@ describe('容器骨架：文件与结构', () => {
     expect(existsSync(join(CONTAINER_DIR, 'local.properties'))).toBe(false);
   });
 
+  test('.gitignore 忽略 Gradle / Android 本机构建产物与 local.properties', () => {
+    const gitignorePath = join(CONTAINER_DIR, '.gitignore');
+    expect(existsSync(gitignorePath)).toBe(true);
+    const gitignore = readFileSync(gitignorePath, 'utf8');
+    for (const entry of ['.gradle/', 'build/', 'local.properties', '*.iml', '.idea/']) {
+      expect(gitignore.includes(entry), `缺少忽略项：${entry}`).toBe(true);
+    }
+  });
+
   test('assets 目录只包含占位页，页面不引用外部资源或游戏 / 引擎产物', () => {
     const assetFiles = listFilesRecursive(join(MAIN_DIR, 'assets'))
       .map((file) => relative(join(MAIN_DIR, 'assets'), file).split(sep).join('/'))
@@ -186,6 +195,9 @@ describe('容器骨架：Bridge 与适配器契约对齐', () => {
       'userDir.totalSpace',
       'directoryBytes(userDir)',
       'onExitRequested()',
+      'isTrustedPage: () -> Boolean',
+      'requireTrustedPage()',
+      'private fun requireTrustedPage()',
       'private val appContext: Context = context.applicationContext',
       'context.applicationContext',
     ]) {
@@ -291,7 +303,7 @@ describe('容器骨架：Manifest 与 WebView 安全设置', () => {
     for (const required of [
       'shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest)',
       'return !isLocalAssetUrl(request.url.toString())',
-      'private fun isLocalAssetUrl(url: String): Boolean = url.startsWith(ASSET_BASE_URL)',
+      'private fun isLocalAssetUrl(url: String): Boolean {',
       'ASSET_BASE_URL = "file:///android_asset/vento/"',
       'LOAD_URL = "file:///android_asset/vento/index.html"',
       'webView.loadUrl(LOAD_URL)',
@@ -320,6 +332,12 @@ describe('容器骨架：Manifest 与 WebView 安全设置', () => {
       'evaluateJavascript',
       'runOnUiThread { finish() }',
       'jsReady = true',
+      'trustedPage = isLocalAssetUrl(url)',
+      'onPageStarted(view: WebView, url: String, favicon: Bitmap?)',
+      'handler.cancel()',
+      'Uri.parse(url)',
+      'Uri.decode',
+      'removeView(webView)',
       'rootWindowInsets',
       'WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()',
       'systemWindowInsetTop',
@@ -355,7 +373,9 @@ describe('容器骨架：Gradle 与文档事实', () => {
     expect(appBuild.includes('targetSdk = 35')).toBe(true);
     expect(appBuild.includes('JavaVersion.VERSION_17')).toBe(true);
     expect(appBuild.includes('jvmTarget = "17"')).toBe(true);
-    expect(appBuild.includes('isMinifyEnabled = false')).toBe(true);
+    expect(appBuild.includes('isMinifyEnabled = false')).toBe(true); // debug 关闭
+    expect(appBuild.includes('isMinifyEnabled = true')).toBe(true); // release R8
+    expect(appBuild.includes('isShrinkResources = true')).toBe(true);
     expect(appBuild.includes('proguard-rules.pro')).toBe(true);
     expect(/\bdependencies\s*\{/.test(appBuild)).toBe(false);
     expect(appBuild.includes('androidx')).toBe(false);

@@ -22,7 +22,9 @@ android {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
+            // 释放构建启用 R8 压缩 / 资源裁剪，保留 @JavascriptInterface 桥方法。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

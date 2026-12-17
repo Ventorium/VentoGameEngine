@@ -458,6 +458,10 @@ describe('accessor / bufferView / 索引类型与交错布局', () => {
     checkInvalid((doc) => {
       (doc['accessors'] as { count: number }[])[1]!.count = 2;
     }, 'meshes[0].primitives[0].indices');
+    // 索引 bufferView 不得声明 byteStride（glTF 2.0）
+    checkInvalid((doc) => {
+      (doc['bufferViews'] as Record<string, unknown>[])[1]!['byteStride'] = 4;
+    }, 'meshes[0].primitives[0].indices');
 
     // data URI 非法 base64
     {

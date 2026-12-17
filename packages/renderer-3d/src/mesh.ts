@@ -806,6 +806,19 @@ export class MeshGpuResource {
       });
     }
   }
+
+  /**
+   * 断言 Mesh 归属的 device 与渲染 / 使用的 device 是同一实例。
+   * 句柄是 device 本地资源，跨 device 使用在真实后端会读到无效对象。
+   */
+  assertDevice(device: GraphicsDevice): void {
+    if (this.device !== device) {
+      invalidArgument(
+        `MeshGpuResource "${this.label}" 属于另一个 GraphicsDevice，不能跨 device 使用`,
+        '用同一个 device 调用 uploadMesh 与 MeshLitRenderer；不同 device 必须分别上传网格',
+      );
+    }
+  }
 }
 
 /**

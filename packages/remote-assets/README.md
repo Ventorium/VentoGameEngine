@@ -113,6 +113,8 @@ import {
 
 ## 存储布局与原子替换契约
 
+> **边界**：这里的“原子”是 `PackStorage.renamePrefix` 的**逻辑原子性**（成功则整体可见、失败则旧包保持原样），依赖注入适配器的契约；它**不是**文件系统掉电/进程崩溃后的持久性保证。`MemoryPackStorage` 的原子性仅存在于进程内存中。持久化适配器必须自行核验平台 API 的崩溃语义并在能力中如实声明，本包不伪造该能力。
+
 ```
 packs/<packId>/manifest.json        # 已安装 manifest（规范化 JSON）
 packs/<packId>/<path>               # 已安装文件（如 packs/chapter-1/files/player.png）

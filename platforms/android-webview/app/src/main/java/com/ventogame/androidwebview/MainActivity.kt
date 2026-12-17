@@ -3,13 +3,17 @@ package com.ventogame.androidwebview
 import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.ConsoleMessage
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -37,6 +41,10 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var jsReady = false
 
+    /** 仅当主框架当前页面是本地 Vento assets 页面时为 true；外部导航 / 重定向会立即置 false。 */
+    @Volatile
+    private var trustedPage = false
+
     @Volatile
     private var screenInfoJson: String = "{}"
 
@@ -61,6 +69,7 @@ class MainActivity : Activity() {
                 context = applicationContext,
                 screenInfoProvider = { screenInfoJson },
                 onExitRequested = { runOnUiThread { finish() } },
+                isTrustedPage = { trustedPage },
             ),
             BRIDGE_NAME,
         )
@@ -76,12 +85,30 @@ class MainActivity : Activity() {
                 return !isLocalAssetUrl(url)
             }
 
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                trustedPage = isLocalAssetUrl(url)
+                if (!trustedPage) {
+                    jsReady = false
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
-                if (isLocalAssetUrl(url)) {
+                trustedPage = isLocalAssetUrl(url)
+                if (trustedPage) {
                     jsReady = true
                     dispatchHostEvent("resize")
                 }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: SslErrorHandler,
+                error: SslError,
+            ) {
+                // 资源加载一律不接受证书错误，避免 MITM 降级。
+                handler.cancel()
             }
         }
 
@@ -177,12 +204,25 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         jsReady = false
+        trustedPage = false
         webView.removeJavascriptInterface(BRIDGE_NAME)
+        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         webView.destroy()
         super.onDestroy()
     }
 
-    private fun isLocalAssetUrl(url: String): Boolean = url.startsWith(ASSET_BASE_URL)
+    /**
+     * 仅接受本 APK assets/vento/ 下的普通文件 URL：
+     * 拒绝非 file scheme、非空 authority、编码或明文的 `..` 路径段与反斜杠。
+     */
+    private fun isLocalAssetUrl(url: String): Boolean {
+        if (!url.startsWith(ASSET_BASE_URL)) return false
+        val uri = Uri.parse(url)
+        if (uri.scheme != "file" || !uri.authority.isNullOrEmpty()) return false
+        val decoded = Uri.decode(uri.path ?: return false)
+        if (decoded.contains("..") || decoded.contains('\\')) return false
+        return decoded.startsWith("/android_asset/vento/")
+    }
 
     private fun dispatchHostEvent(event: String, payloadJson: String = "null") {
         if (!jsReady) return

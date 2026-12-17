@@ -673,6 +673,46 @@ describe('WebGL2GraphicsDevice — RenderPipeline 与 BindingPlan 应用', () =>
     expect(usePrograms[usePrograms.length - 1]).toBeNull();
   });
 
+  test('跨阶段共用纹理：naga per-stage uniform 名（_vs / _fs）都设置到同一 texture unit', () => {
+    const { gl, device } = makeDevice();
+    const sharedLayout: BindGroupLayoutDesc = {
+      entries: [
+        { binding: 2, visibility: ['vertex', 'fragment'], kind: 'texture' },
+        { binding: 3, visibility: ['vertex', 'fragment'], kind: 'sampler' },
+      ],
+    };
+    const vs = makeShader(device, 'vertex', {
+      uniformBlocks: [],
+      textures: [
+        {
+          kind: 'sampled-texture',
+          glslName: '_group_0_binding_2_vs',
+          texture: { group: 0, binding: 2, name: 'albedo' },
+          sampler: { group: 0, binding: 3, name: 'albedoSampler' },
+        },
+      ],
+    });
+    const fs = makeShader(device, 'fragment', {
+      uniformBlocks: [],
+      textures: [
+        {
+          kind: 'sampled-texture',
+          glslName: '_group_0_binding_2_fs',
+          texture: { group: 0, binding: 2, name: 'albedo' },
+          sampler: { group: 0, binding: 3, name: 'albedoSampler' },
+        },
+      ],
+    });
+    const layout = device.createBindGroupLayout(sharedLayout);
+    gl.clearCalls();
+    device.createRenderPipeline({ vertexShader: vs, fragmentShader: fs, bindGroupLayouts: [layout] });
+
+    const queried = callsOf(gl, 'getUniformLocation').map((call) => call.args[1]);
+    expect(queried).toEqual(['_group_0_binding_2_vs', '_group_0_binding_2_fs']);
+    const units = callsOf(gl, 'uniform1i').map((call) => call.args[1]);
+    expect(units).toEqual([0, 0]);
+  });
+
   test('采样器 uniform 被编译器优化掉（location 为 null）时跳过 uniform1i', () => {
     const gl = new FakeWebGL2Context({
       missingUniformNames: ['u_albedo'],

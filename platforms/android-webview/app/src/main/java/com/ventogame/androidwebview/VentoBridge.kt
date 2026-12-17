@@ -29,6 +29,7 @@ class VentoBridge(
     context: Context,
     private val screenInfoProvider: () -> String,
     private val onExitRequested: () -> Unit,
+    private val isTrustedPage: () -> Boolean,
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -38,11 +39,22 @@ class VentoBridge(
         }
     }
 
+    /** 所有桥方法只对已确认加载本地 Vento assets 页面的主框架开放。 */
+    private fun requireTrustedPage() {
+        if (!isTrustedPage()) {
+            throw SecurityException("bridge is only available to the local Vento page")
+        }
+    }
+
     @JavascriptInterface
-    fun getScreenInfo(): String = screenInfoProvider()
+    fun getScreenInfo(): String {
+        requireTrustedPage()
+        return screenInfoProvider()
+    }
 
     @JavascriptInterface
     fun getUserDataPath(): String {
+        requireTrustedPage()
         if (!userDir.exists() && !userDir.mkdirs()) {
             throw IOException("failed to create user data directory")
         }
@@ -55,6 +67,7 @@ class VentoBridge(
      */
     @JavascriptInterface
     fun readFile(path: String, scope: String?): String {
+        requireTrustedPage()
         val bytes: ByteArray = when (scope ?: SCOPE_USER) {
             SCOPE_PACKAGE -> readPackageAssetBytes(path)
             SCOPE_USER -> {
@@ -75,6 +88,7 @@ class VentoBridge(
      */
     @JavascriptInterface
     fun writeFile(path: String, base64: String): Boolean {
+        requireTrustedPage()
         val target = resolveUserFile(path)
         val bytes = try {
             Base64.decode(base64, Base64.DEFAULT)
@@ -95,6 +109,7 @@ class VentoBridge(
 
     @JavascriptInterface
     fun deleteFile(path: String): Boolean {
+        requireTrustedPage()
         val target = resolveUserFile(path)
         if (!target.exists()) {
             throw FileNotFoundException("not found: $path")
@@ -107,6 +122,7 @@ class VentoBridge(
 
     @JavascriptInterface
     fun fileExists(path: String, scope: String?): Boolean {
+        requireTrustedPage()
         return try {
             when (scope ?: SCOPE_USER) {
                 SCOPE_PACKAGE -> packageAssetExists(path)
@@ -120,6 +136,7 @@ class VentoBridge(
 
     @JavascriptInterface
     fun stat(path: String, scope: String?): String {
+        requireTrustedPage()
         val json = JSONObject()
         when (scope ?: SCOPE_USER) {
             SCOPE_PACKAGE -> {
@@ -147,6 +164,7 @@ class VentoBridge(
      */
     @JavascriptInterface
     fun getQuota(): String {
+        requireTrustedPage()
         val json = JSONObject()
         json.put("total", maxOf(0L, userDir.totalSpace))
         json.put("used", directoryBytes(userDir))
@@ -154,21 +172,32 @@ class VentoBridge(
     }
 
     @JavascriptInterface
-    fun storageGet(key: String): String? = prefs.getString(key, null)
+    fun storageGet(key: String): String? {
+        requireTrustedPage()
+        return prefs.getString(key, null)
+    }
 
     @JavascriptInterface
-    fun storageSet(key: String, value: String): Boolean =
-        prefs.edit().putString(key, value).commit()
+    fun storageSet(key: String, value: String): Boolean {
+        requireTrustedPage()
+        return prefs.edit().putString(key, value).commit()
+    }
 
     @JavascriptInterface
-    fun storageRemove(key: String): Boolean =
-        prefs.edit().remove(key).commit()
+    fun storageRemove(key: String): Boolean {
+        requireTrustedPage()
+        return prefs.edit().remove(key).commit()
+    }
 
     @JavascriptInterface
-    fun storageKeys(): String = JSONArray(prefs.all.keys.toList()).toString()
+    fun storageKeys(): String {
+        requireTrustedPage()
+        return JSONArray(prefs.all.keys.toList()).toString()
+    }
 
     @JavascriptInterface
     fun exitApp() {
+        requireTrustedPage()
         onExitRequested()
     }
 

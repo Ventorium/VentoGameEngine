@@ -387,6 +387,23 @@ class WebGPUConcretePassEncoder implements PassEncoder {
   setPipeline(pipeline: PipelineHandle): void {
     this.assertAliveOpen();
     const state = this.host.getPipelineInfo(pipeline);
+    const target = this.host.resolveTargetMetadata(this.primaryTargetId);
+    const options = state.options;
+    if (options.colorFormat !== target.colorFormat || options.depthFormat !== target.depthFormat) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `管线目标格式 (${options.colorFormat}, ${String(options.depthFormat)}) 与 Pass 目标 #${target.targetId} (${target.colorFormat}, ${String(target.depthFormat)}) 不匹配`,
+        {
+          details: {
+            pipelineColorFormat: options.colorFormat,
+            pipelineDepthFormat: options.depthFormat,
+            targetColorFormat: target.colorFormat,
+            targetDepthFormat: target.depthFormat,
+          },
+          hint: '用与 RenderTarget colorFormat/depthFormat 相同的管线描述符创建管线；不依赖驱动隐式转换',
+        },
+      );
+    }
     const layouts = state.bindGroupLayouts;
     for (const [index, bound] of this.boundBindGroups) {
       const expected = layouts[index];
@@ -491,6 +508,22 @@ class WebGPUConcretePassEncoder implements PassEncoder {
     assertScissorCoordinate(width, 'scissor.width');
     assertScissorCoordinate(height, 'scissor.height');
     this.host.assertTargetAlive(this.primaryTargetId);
+    const target = this.host.resolveTargetMetadata(this.primaryTargetId);
+    if (
+      !Number.isSafeInteger(x + width) ||
+      !Number.isSafeInteger(y + height) ||
+      x + width > target.width ||
+      y + height > target.height
+    ) {
+      throw new EngineError(
+        'INVALID_ARGUMENT',
+        `scissor 矩形 [${x}, ${x + width}) × [${y}, ${y + height}) 超出目标 ${target.width}×${target.height}`,
+        {
+          details: { x, y, width, height, targetWidth: target.width, targetHeight: target.height },
+          hint: '把 scissor 限制在 RenderTarget 尺寸内；WebGPU 不静默裁剪越界矩形',
+        },
+      );
+    }
     invokeNativeVoid('RenderPassEncoder.setScissorRect', () =>
       this.nativePass.setScissorRect(x, y, width, height),
     );

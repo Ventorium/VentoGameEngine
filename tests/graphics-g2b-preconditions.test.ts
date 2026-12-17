@@ -61,8 +61,8 @@ function block(group: number, binding: number, glslName: string): ShaderUniformB
 function tex(
   kind: ShaderTextureBindingKind,
   glslName: string,
-  texture: { group: number; binding: number },
-  sampler?: { group: number; binding: number },
+  texture: { group: number; binding: number; name?: string },
+  sampler?: { group: number; binding: number; name?: string },
 ): ShaderTextureBinding {
   return { kind, glslName, texture, ...(sampler === undefined ? {} : { sampler }) };
 }
@@ -345,7 +345,7 @@ describe('G2b 前置 — BindingPlan 校验与限制', () => {
     );
   });
 
-  test('同一 (group,binding) 的 kind / glslName / sampler 不一致 → INVALID_ARGUMENT', () => {
+  test('同一 (group,binding) 跨阶段：允许 naga per-stage glslName，拒绝不同 WGSL 资源 / 不同 sampler', () => {
     const mk = (vertex: ShaderBindingMeta, fragment: ShaderBindingMeta) =>
       buildWebGL2BindingPlan({
         layouts: [
@@ -362,19 +362,71 @@ describe('G2b 前置 — BindingPlan 校验与限制', () => {
         uniformBlockSizes: {},
       });
 
+    // 真实 naga：同一 WGSL texture/sampler 在 VS / FS 生成不同后缀的 GLSL 名。
+    const plan = mk(
+      meta({
+        textures: [
+          tex(
+            'sampled-texture',
+            '_group_0_binding_0_vs',
+            { group: 0, binding: 0, name: 'albedo' },
+            { group: 0, binding: 1, name: 'albedoSampler' },
+          ),
+        ],
+      }),
+      meta({
+        textures: [
+          tex(
+            'sampled-texture',
+            '_group_0_binding_0_fs',
+            { group: 0, binding: 0, name: 'albedo' },
+            { group: 0, binding: 1, name: 'albedoSampler' },
+          ),
+        ],
+      }),
+    );
+    expect(plan.textures).toHaveLength(1);
+    expect(plan.textures[0]).toMatchObject({
+      glslName: '_group_0_binding_0_vs',
+      glslNames: { vertex: '_group_0_binding_0_vs', fragment: '_group_0_binding_0_fs' },
+      sampler: { group: 0, binding: 1, name: 'albedoSampler' },
+      stages: ['vertex', 'fragment'],
+      textureUnit: 0,
+    });
+    expect(Object.isFrozen(plan.textures[0]?.glslNames)).toBe(true);
+
+    // 同一 (group,binding) 指向不同 WGSL 纹理 → 拒绝。
     expectEngineError(
       () =>
         mk(
-          meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0 })] }),
-          meta({ textures: [tex('sampled-texture', 'uB', { group: 0, binding: 0 })] }),
+          meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0, name: 'albedo' })] }),
+          meta({ textures: [tex('sampled-texture', 'uB', { group: 0, binding: 0, name: 'normal' })] }),
         ),
       'INVALID_ARGUMENT',
     );
+    // 跨阶段 sampler 位置不同 → 拒绝（同一 texture unit 只有一个 sampler 状态）。
     expectEngineError(
       () =>
         mk(
           meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 1 })] }),
           meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 2 })] }),
+        ),
+      'INVALID_ARGUMENT',
+    );
+    // sampler 位置相同但 WGSL sampler 变量不同 → 拒绝。
+    expectEngineError(
+      () =>
+        mk(
+          meta({
+            textures: [
+              tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 1, name: 'sampA' }),
+            ],
+          }),
+          meta({
+            textures: [
+              tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 1, name: 'sampB' }),
+            ],
+          }),
         ),
       'INVALID_ARGUMENT',
     );

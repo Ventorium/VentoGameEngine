@@ -1,0 +1,9 @@
+# Gradle / Android 构建产物（仅容器本机构建时产生，不入库）
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/

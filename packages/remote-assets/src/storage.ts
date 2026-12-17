@@ -33,7 +33,7 @@ export class PackStorageError extends Error {
  * 实现约定：
  * - `append`：`supportsAppend === false` 时抛出 `PackStorageError('APPEND_UNSUPPORTED')`；支持时若文件不存在则创建；
  * - `remove`：不存在时幂等成功；`removePrefix`：删除所有以 `prefix` 开头的键，幂等；
- * - `renamePrefix(from, to)`：**原子替换目标前缀**——所有 `from` 下的键移动到 `to` 下同名后缀，
+ * - `renamePrefix(from, to)`：**逻辑原子替换目标前缀**——所有 `from` 下的键移动到 `to` 下同名后缀，
  *   原 `to` 下所有键（含嵌套在 `to` 下的 `from` 自身）被替换；失败时 `to` 必须保持原样（`supportsAtomicReplace` 保证）；
  *   若 `from` 下无键抛出 `SOURCE_NOT_FOUND` 且不修改目标；
  * - `list(prefix)`：返回所有以 `prefix` 开头的键，按字典序升序。

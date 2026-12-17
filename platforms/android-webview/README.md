@@ -166,9 +166,12 @@ const bridge = {
 | 缩放 | `setSupportZoom(false)`、`builtInZoomControls = false`、`displayZoomControls = false` | 游戏画布固定视口；不显示缩放控件。 |
 | 媒体手势 | `mediaPlaybackRequiresUserGesture = true` | 保持默认策略；自动播放需另行评估和真机验证。 |
 | 调试 | `setWebContentsDebuggingEnabled(debuggable)`（`applicationInfo.flags and FLAG_DEBUGGABLE`） | 仅 debug 构建可远程调试；release 关闭。 |
-| 导航白名单 | `shouldOverrideUrlLoading` 仅允许 `file:///android_asset/vento/` 前缀 | 外部 URL、非本地 scheme 一律拦截。 |
+| 导航白名单 | `shouldOverrideUrlLoading` 仅允许 `file:///android_asset/vento/` 下的普通文件 URL | 以 `Uri.parse` 校验 `file` scheme、空 authority、解码路径无 `..` / 反斜杠；外部 URL、`javascript:` / `intent://` 一律拦截。 |
+| 桥信任域 | `VentoBridge` 每个 `@JavascriptInterface` 方法先调用 `requireTrustedPage()` | `MainActivity` 仅在主框架 `onPageStarted` / `onPageFinished` 确认本地 assets URL 时置 `trustedPage=true`；外部导航 / 重定向立即失效，桥调用抛 `SecurityException`。 |
+| SSL 错误 | `onReceivedSslError` 无条件 `handler.cancel()` | 不接受证书错误，避免资源加载被降级。 |
+| release 构建 | R8：`isMinifyEnabled = true`、`isShrinkResources = true` | `proguard-rules.pro` 仅 `-keepclassmembers` 保留 `@JavascriptInterface` 方法（debug 保持不混淆）。 |
 | 资源根 | 页面加载 `file:///android_asset/vento/index.html`；包资源读取 `assets/vento/<path>` | 打包器需把引擎 / 游戏页面注入 `assets/vento/`。 |
-| 销毁 | `onDestroy` 中 `removeJavascriptInterface("__ventoAndroid")` + `webView.destroy()` | 解除桥引用并释放 WebView。 |
+| 销毁 | `onDestroy` 中 `removeJavascriptInterface("__ventoAndroid")` + 从父容器移除 + `webView.destroy()` | 解除桥引用、清理 WebView 引用并释放。 |
 
 > 待真机核验的假设：`allowFileAccess=false` 时 `file:///android_asset/...` 仍可被 WebView 加载（依赖 Android WebView 对 assets 的处理）；不同厂商 / System WebView 版本是否一致需真机验证。若不一致，应评估 `WebViewAssetLoader`（需引入 AndroidX，违反当前零依赖约束）或其他本地服务方案，并在 README / ADR 记录。
 
@@ -191,6 +194,7 @@ const bridge = {
 | Java / Kotlin JVM target | `17` | 需本机 JDK 17 与 Gradle 兼容 |
 | Gradle | **未提供 wrapper**，依赖本机 Gradle | 本机 `gradle` 不在 PATH，未构建 |
 | 运行时应用依赖 | 无（仅 Android 平台 API + `org.json`） | 无第三方运行时库 / 无 AndroidX；构建期有 AGP 8.7.3 + KGP 2.0.21（见 AGENTS §7） |
+| release 压缩/裁剪 | R8（`isMinifyEnabled = true` / `isShrinkResources = true`） | 仅声明，未实际构建验证混淆后桥反射仍可用 |
 
 本机环境检查（2026-12-16）：`gradle` 不在 PATH；`java` / `javac` 存在；`ANDROID_HOME` / `ANDROID_SDK_ROOT` 未设置；`~/Library/Android/sdk` 目录存在但未执行任何构建。未来在具备 Android SDK + Gradle 的环境可尝试（**以下命令未在本机执行**）：
 
@@ -222,6 +226,6 @@ gradle :app:assembleDebug
 4. **配额为近似值**：`getQuota().total` 是分区总容量而非应用配额；Android 没有公开的 per-app 精确存储配额 API。
 5. **预测性返回未适配**：使用已弃用的 `onBackPressed`（未启用 `enableOnBackInvokedCallback`）；Android 15+ 预测性返回手势的最终行为需真机验证。
 6. **页面加载前事件**：`jsReady=false` 时的生命周期事件会被跳过；初始可见 / 尺寸状态由页面胶水层初始化，可能错过极早期事件。
-7. **无自动化构建 / 单测**：本目录没有 Gradle wrapper、没有 Android 仪器测试；根仓库测试仅做容器文件静态检查（`tests/platform-android-webview-container.test.ts`）。
+7. **无自动化构建 / 单测**：本目录没有 Gradle wrapper、没有 Android 仪器测试；根仓库测试仅做容器文件静态检查（`tests/platform-android-webview-container.test.ts`）。`.gitignore` 已忽略 `.gradle/`、`build/`、`local.properties`、`*.iml`、`.idea/` 等本机构建产物。
 8. **未纳入根配置 / 文档**：本切片禁止修改根配置与 docs；`docs/platform/web-and-android.md`、`docs/roadmap.md` 需主智能体登记本骨架与真机验证状态。
 9. **`@JavascriptInterface` 异常消息透传待真机核验**：Kotlin 侧 `FileNotFoundException("not found: …")` / `IOException` 等异常在 WebView JS 桥上的可见消息，在部分 System WebView 版本可能被包装成通用 Java 调用错误（丢失原始 message）。若真机验证确认丢失，需要由页面胶水层引入显式错误信封（例如返回错误码 JSON 并让适配器识别）或调整容器返回约定，才能稳定映射 `NOT_FOUND` / `OUT_OF_MEMORY`。

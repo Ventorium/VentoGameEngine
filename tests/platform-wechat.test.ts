@@ -1794,8 +1794,9 @@ describe('WeChatAudioPlatform 能力与流式播放', () => {
       maxConcurrentVoices: 10,
     });
     expect(platform.audio.maxConcurrentVoices).toBe(10);
+    // 流式仍惰性创建；WebAudio 在构造时探测一次并复用该上下文。
     expect(state.innerAudioContexts).toHaveLength(0);
-    expect(state.webAudioContexts).toHaveLength(0);
+    expect(state.webAudioContexts).toHaveLength(1);
 
     const streamOnly = makePlatform(undefined, { createWebAudioContext: undefined });
     expect(streamOnly.platform.audio.capabilities).toEqual({
@@ -1963,10 +1964,10 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     length: 48000,
   };
 
-  test('缓冲播放器惰性创建 WebAudioContext 并尽力 resume 一次；链路 source → gain → destination', () => {
+  test('缓冲播放复用构造期探测的 WebAudioContext（构造时尽力 resume 一次）；链路 source → gain → destination', () => {
     const { platform, state } = makePlatform();
     const player = platform.audio.createBufferPlayer();
-    expect(state.webAudioContexts).toHaveLength(0);
+    expect(state.webAudioContexts).toHaveLength(1);
     expect(player.state).toBe('idle');
 
     player.play(fakeBuffer);
@@ -2006,7 +2007,7 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     expect(player.state).toBe('stopped');
   });
 
-  test('缓冲播放 setVolume / setLoop 校验、play 前缓存应用；非法 buffer INVALID_ARGUMENT 不创建上下文', () => {
+  test('缓冲播放 setVolume / setLoop 校验、play 前缓存应用；非法 buffer INVALID_ARGUMENT 不创建 source/gain', () => {
     const { platform, state } = makePlatform();
     const player = platform.audio.createBufferPlayer();
     for (const bad of [
@@ -2019,7 +2020,9 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     ]) {
       expect(captureError(() => player.play(bad as never)).code).toBe('INVALID_ARGUMENT');
     }
-    expect(state.webAudioContexts).toHaveLength(0);
+    expect(state.webAudioContexts).toHaveLength(1);
+    expect(state.webAudioContexts[0]?.sources).toHaveLength(0);
+    expect(state.webAudioContexts[0]?.gains).toHaveLength(0);
     for (const bad of [-0.1, 1.1, Number.NaN]) {
       expect(captureError(() => player.setVolume(bad)).code).toBe('INVALID_ARGUMENT');
     }
@@ -2064,8 +2067,17 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     const partial = makePlatform(undefined, {
       createWebAudioContext: () => ({ destination: {} }) as never,
     });
-    const partialPlayer = partial.platform.audio.createBufferPlayer();
-    expect(captureError(() => partialPlayer.play(fakeBuffer)).code).toBe('CAPABILITY_UNAVAILABLE');
+    // 探测不到 destination / createBufferSource / createGain / decodeAudioData → 能力全部降级。
+    expect(partial.platform.audio.capabilities).toEqual({
+      streamPlayback: true,
+      bufferPlayback: false,
+      decode: false,
+      webAudio: false,
+      maxConcurrentVoices: 0,
+    });
+    expect(captureError(() => partial.platform.audio.createBufferPlayer()).code).toBe(
+      'CAPABILITY_UNAVAILABLE',
+    );
 
     const noDest = makePlatform(undefined, {
       createWebAudioContext: () =>
@@ -2074,8 +2086,10 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
           createGain: () => new FakeGain(),
         }) as never,
     });
-    const noDestPlayer = noDest.platform.audio.createBufferPlayer();
-    expect(captureError(() => noDestPlayer.play(fakeBuffer)).code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(noDest.platform.audio.capabilities.bufferPlayback).toBe(false);
+    expect(captureError(() => noDest.platform.audio.createBufferPlayer()).code).toBe(
+      'CAPABILITY_UNAVAILABLE',
+    );
 
     const badSource = makePlatform(undefined, {
       createWebAudioContext: () =>
@@ -2164,7 +2178,7 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     expect(shapeErr.hint).toBeDefined();
   });
 
-  test('decode 输入校验优先于上下文创建；能力缺失 / 缺少方法 / 工厂抛错明确映射', async () => {
+  test('decode 输入校验先于使用上下文；能力缺失 / 缺少方法 / 工厂抛错降级明确', async () => {
     const { platform, state } = makePlatform();
     for (const bad of ['text', new Uint8Array(2), null]) {
       const err = await captureRejection(platform.audio.decodeAudioData(bad as never));
@@ -2173,7 +2187,7 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     const emptyErr = await captureRejection(platform.audio.decodeAudioData(new ArrayBuffer(0)));
     expect(emptyErr.code).toBe('INVALID_ARGUMENT');
     expect(emptyErr.hint).toBeDefined();
-    expect(state.webAudioContexts).toHaveLength(0);
+    expect(state.webAudioContexts).toHaveLength(1);
 
     const none = createWeChatPlatform({});
     const capErr = await captureRejection(none.audio.decodeAudioData('bad' as never));
@@ -2197,9 +2211,16 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
         throw new Error('web audio unavailable');
       },
     });
+    // 构造期探测失败降级为不可用（不阻断平台创建），而非把错误拖到首次播放/解码。
+    expect(throwingCtx.platform.audio.capabilities).toEqual({
+      streamPlayback: true,
+      bufferPlayback: false,
+      decode: false,
+      webAudio: false,
+      maxConcurrentVoices: 0,
+    });
     const ctxErr = await captureRejection(throwingCtx.platform.audio.decodeAudioData(new ArrayBuffer(4)));
-    expect(ctxErr.code).toBe('INTERNAL');
-    expect(ctxErr.cause).toBeInstanceOf(Error);
+    expect(ctxErr.code).toBe('CAPABILITY_UNAVAILABLE');
     expect(ctxErr.hint).toBeDefined();
   });
 
@@ -2223,8 +2244,9 @@ describe('WeChatAudioPlatform 缓冲播放与解码', () => {
     const stream = rejecting.platform.audio.createStreamPlayer();
     const buffer = rejecting.platform.audio.createBufferPlayer();
     buffer.play(fakeBuffer);
-    expect(state.webAudioContexts).toHaveLength(1);
-    const ctx = state.webAudioContexts[0]!;
+    // 外层的 platform 与 rejecting 各探测一个上下文；rejecting 的上下文在构造时已 resume 一次。
+    expect(state.webAudioContexts).toHaveLength(2);
+    const ctx = state.webAudioContexts.at(-1)!;
     expect(ctx.resumeCalls).toBe(1);
     await flushAsync();
     // 拒绝的 resume 不阻断上下文创建。

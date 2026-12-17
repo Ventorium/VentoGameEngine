@@ -572,6 +572,7 @@ export class MeshLitRenderer {
         );
       }
       mesh.assertUsable();
+      mesh.assertDevice(this.device);
       const material = resolveMeshLitMaterial(item['material'] as MeshLitMaterial | undefined);
       const model = resolveObjectModel(item['model'], item['transform'], i);
       const normalMatrix = computeNormalMatrix(model);

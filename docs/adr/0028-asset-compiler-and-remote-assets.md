@@ -52,6 +52,7 @@ P2 需要把导入产物变成运行时可直接消费的规范化 manifest 与�
 - `tools/asset-compiler`：构建期工具单测（等级 1）；未做二进制解码/压缩/图集/纹理格式转换/音频转码/内容去重/增量编译，不自动分析二进制内部依赖（需输入清单声明）。
 - `@ventogame/remote-assets`：fake transport/storage 单元与集成测试（等级 1）；P2 验收集成 15 项覆盖编译→取包→AssetManager→30 轮场景切换（fake GL，等级 1）、回滚/版本回退/预算/断点续传/并发，不是真机内存实测。
 - `tools/spikes/remote-assets-http`：本机真实 Bun HTTP + 临时文件系统真实 `fetch`/`fs`（等级 2 仅本机本地服务），49/49 检查；不代表远程 CDN/TLS/网络抖动/微信/手机真机。
+- **原子性边界**：`renamePrefix` 是注入存储的逻辑原子契约（成功整体可见 / 失败旧包不变），不声称掉电或进程崩溃后的持久原子；`MemoryPackStorage` 只在内存语义上满足。持久化适配器须按平台 API 实测后声明 `supportsAtomicReplace`，本 ADR 不给该能力背书。
 - 未实现：浏览器/小游戏持久化 `PackStorage` 适配器（需按平台原子语义验证 `supportsAtomicReplace`）、真实 CDN 部署、鉴权/压缩/差分包/后台预下载、超时/取消/重试、流式写盘；生产化 GraphicsDevice `AssetUploader` 适配器仍只在测试 helper 中。
 - 性能/内存数据来自注入适配器上报的 measured 字节与 manifest 估算，不是驱动/平台真实内存指标；默认预算不是平台配额。
 

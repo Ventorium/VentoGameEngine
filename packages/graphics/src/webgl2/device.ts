@@ -804,9 +804,14 @@ export class WebGL2GraphicsDevice implements GraphicsDevice {
       // 编译器可能把未使用的 sampler 优化掉（getUniformLocation 返回 null），跳过即可。
       this.gl.useProgram(glProgram);
       for (const texture of bindingPlan.textures) {
-        const location = this.gl.getUniformLocation(glProgram, texture.glslName);
-        if (location !== null) {
-          this.gl.uniform1i(location, texture.textureUnit);
+        // naga 按阶段生成不同后缀的 GLSL 名（如 `_vs` / `_fs`），逐阶段设置到同一 unit。
+        const names = new Set<string>(Object.values(texture.glslNames));
+        names.add(texture.glslName);
+        for (const glslName of names) {
+          const location = this.gl.getUniformLocation(glProgram, glslName);
+          if (location !== null) {
+            this.gl.uniform1i(location, texture.textureUnit);
+          }
         }
       }
       this.gl.useProgram(null);
