@@ -29,6 +29,10 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 - `__VENTO_MIPMAP_BLIT_WGSL__`：`assets/shaders/mipmap-blit.wgsl` 源文件文本（mipmap blit 的
   WGSL 唯一事实来源；页面记录其 UTF-8 bytes / FNV-1a hash，驱动另外读取资产并校验
   `diagnostics.mipmapWgslAssetHashMatch`）。
+- `__VENTO_MESH_LIT_SHADER__` / `__VENTO_MESH_LIT_WGSL__`：构建期 `mesh-lit.*` GLSL/meta 与
+  `assets/shaders/mesh-lit.wgsl`，供 3D 真实双后端像素验收。
+- `__VENTO_BUILTIN_SHADER__` / `__VENTO_BUILTIN_PROBE_WGSL__`：`builtin-probe.*` GLSL/meta 与
+  `assets/shaders/builtin-probe.wgsl`，供 `vertex_index` / `instance_index` 像素验收。
 
 页面不会在运行时转译着色器，也不会按后端名分支；WGSL / GLSL 两个 `SpriteBatchShader`
 只是从同一份 WGSL + 构建期 meta 得到的两个语言变体，由 `SpriteBatch` 按 shader language
@@ -143,6 +147,7 @@ window.__VENTO_WEB_GPU_DEMO__ = {
 
 结果顶层字段：`ok`、`error?`、`checks[]`（`{ id, group, pass, detail, expected, actual }`）、
 `adapter`、`webgl2`、`device`、`shader`（含 `mipmapWgsl` 注入记录）、`frames`、`readback`、`pixels`、
+`advanced`（2026-12-17 新增：3D/builtin 双后端像素与哈希）、
 `golden`、`screenshot`、`mipmap`（raw mipmap blit 验证的 WGSL / 管线 / mip 像素 / 回读 / validation
 记录）、`cleanup`（顶层；`diagnostics.cleanup` 内为同一份清理记录）、`diagnostics`、`canvas`、
 `batchTotals`。
@@ -182,7 +187,7 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
 `preferredCanvasFormat: bgra8unorm`，显式配置 `rgba8unorm` 成功；WebGL2 参考环境
 `WebKit WebGL / WebGL 2.0 (OpenGL ES 3.0 Chromium)`。
 
-- 页面 checks：**26/26 pass**（原有 23 项语义与 golden 像素完全不变 + 新增 3 项 mipmap 检查），
+- 页面 checks：**31/31 pass**（原有 26 项语义与 golden 像素完全不变 + 新增 5 项 3D/builtin 双后端像素检查），
   `ok: true`，驱动 exit code **0**；
 - Golden（`compareRgbaImages`，tolerance 0）：
   - `rt-a-scene.webgpu-vs-webgl2`：`mismatchPixels: 0`，`maxChannelDelta: 0`，
@@ -236,3 +241,17 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
   不会改动帧状态机，但 `writeTexture` 本身的帧内时间线限制仍在）；`writeBuffer` 写时复制按
   整个 Buffer 影子上传（正确性优先，未做环形/分块缓冲的性能优化）；
 - 屏幕读回探针在 `present` 后读到的是 provider 新纹理内容，不能当作上屏像素证明。
+- 3D/builtin 套件只覆盖本机 headless Chrome 的一种 GPU/驱动组合，不覆盖手机真机与其他驱动。
+
+## 3D / builtin 真实双后端像素验收（2026-12-17，ADR-0038）
+
+- `advanced.mesh3d-dual-backend-pixels`：同一 MeshLit 场景在 WebGPU/WGSL 与 WebGL2/GLSL 变体
+  离屏渲染，160×160 RGBA8 共 25,600 像素 `mismatchPixels:0` / `maxChannelDelta:0`，
+  两后端 hash 均为 `77be7c916fa74929`，每帧 `drawCalls:2`。
+- `advanced.mesh3d-front-face-and-depth`：中心像素 `[255,13,13,255]`，证明 GLSL 变体 flip clip.y
+  后正面未被剔除，近处盒体覆盖地面。
+- `advanced.builtin-dual-backend-pixels`：3 实例 × 6 索引四边形在两后端逐像素一致，hash 均为
+  `314e018b0613ecb4`，`mismatchPixels:0`。
+- `advanced.builtin-instance-index` / `advanced.builtin-vertex-index`：三列绿色通道实测
+  `0 / 128 / 255`，红色通道随 `vertex_index` 插值（列中心约 85–99），证明 builtin 契约
+  （`vertex_index` 不含 `baseVertex`、`instance_index` 从 0 起）在真实驱动上成立。

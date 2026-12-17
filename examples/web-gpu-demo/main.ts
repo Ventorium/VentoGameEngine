@@ -66,6 +66,7 @@ import {
   type SpriteBatchShader,
   type SpriteBatchStats,
 } from '@ventogame/renderer-2d';
+import { runAdvancedSuites } from './advanced-suites';
 
 // ── Build-time injected shader assets (no hand-written shader source in this file) ──
 
@@ -77,6 +78,10 @@ interface SpriteShaderBundleLike {
 declare const __VENTO_SPRITE_SHADER__: SpriteShaderBundleLike;
 declare const __VENTO_SPRITE_WGSL__: string;
 declare const __VENTO_MIPMAP_BLIT_WGSL__: string;
+declare const __VENTO_MESH_LIT_SHADER__: SpriteShaderBundleLike;
+declare const __VENTO_MESH_LIT_WGSL__: string;
+declare const __VENTO_BUILTIN_SHADER__: SpriteShaderBundleLike;
+declare const __VENTO_BUILTIN_PROBE_WGSL__: string;
 
 // ── Structural browser types (tsconfig lib is ES2022, no DOM) ─────────────────
 
@@ -2107,6 +2112,20 @@ async function runPage(): Promise<Record<string, unknown>> {
         webgl2ScreenVsRtA,
       );
     }
+
+    // ── 3D / builtin 真实双后端像素验收（ADR-0038） ───────────────────────
+    phase = 'advanced';
+    const advanced = await runAdvancedSuites(device, glDevice, {
+      meshLit: __VENTO_MESH_LIT_SHADER__,
+      meshLitShaderText: __VENTO_MESH_LIT_WGSL__,
+      builtin: __VENTO_BUILTIN_SHADER__,
+      builtinWgsl: __VENTO_BUILTIN_PROBE_WGSL__,
+    });
+    resultExtras['advanced'] = advanced.info;
+    for (const check of advanced.checks) {
+      pushCheck(check.id, check.group, check.pass, check.detail, check.expected, check.actual);
+    }
+    glErrors.push(...drainGlErrors(gl));
 
     // ── Cleanup (explicit release) ────────────────────────────────────────
     phase = 'cleanup';

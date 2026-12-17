@@ -558,7 +558,7 @@ export function validateWebGPU2DDemoResult(value: unknown): ValidationResult {
         errors.push(`.page.ok is true but checks failed: ${failed.join(', ')}`);
       }
     }
-    for (const field of ['adapter', 'shader', 'device', 'webgl2', 'frames', 'readback', 'pixels', 'golden', 'screenshot', 'mipmap', 'diagnostics']) {
+    for (const field of ['adapter', 'shader', 'device', 'webgl2', 'frames', 'readback', 'pixels', 'golden', 'screenshot', 'mipmap', 'advanced', 'diagnostics']) {
       if (!isRecord(value[field])) errors.push(`.page.${field} must be an object when ok is true`);
     }
   }
@@ -826,6 +826,7 @@ export function validateWebGPU2DDemoReport(value: unknown, exitCode?: number): V
       'golden',
       'screenshot',
       'mipmap',
+      'advanced',
       'bundleBytes',
       'durationMs',
       'diagnostics',

@@ -233,6 +233,9 @@ describe('buildEngineShaders 构建链兼容（naga 31.0.1）', () => {
     const generated = outputs.map((file) => basename(file)).sort();
     expect(generated).toEqual(
       [
+        'builtin-probe.fragment.webgl2.glsl',
+        'builtin-probe.vertex.webgl2.glsl',
+        'builtin-probe.webgl2.meta.json',
         'environment-sky.fragment.webgl2.glsl',
         'environment-sky.vertex.webgl2.glsl',
         'environment-sky.webgl2.meta.json',
@@ -251,6 +254,9 @@ describe('buildEngineShaders 构建链兼容（naga 31.0.1）', () => {
       ].sort(),
     );
     for (const name of [
+      'builtin-probe.vertex.webgl2.glsl',
+      'builtin-probe.fragment.webgl2.glsl',
+      'builtin-probe.webgl2.meta.json',
       'mipmap-blit.vertex.webgl2.glsl',
       'mipmap-blit.fragment.webgl2.glsl',
       'mipmap-blit.webgl2.meta.json',

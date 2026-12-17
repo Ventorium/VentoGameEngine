@@ -209,8 +209,9 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 
 驱动 / 页面结果：
 
-- `ok: true`，`exitCode: 0`；页面 checks **26/26 pass**（原有 23 项 + 新增 3 项 mipmap）；
-  2026-12-17 收窄 screen probe 后本机连续 3 次复跑均为 26/26、退出码 0、失败项为空；
+- `ok: true`，`exitCode: 0`；页面 checks **31/31 pass**（原有 26 项 + 新增 5 项 3D/builtin）；
+  2026-12-17 收窄 screen probe 后本机连续 3 次复跑均为 26/26（加入 3D/builtin 前）、退出码 0、失败项为空；
+  同日加入 3D/builtin 套件后本机复跑 31/31、退出码 0、失败项为空；
 - adapter：`{ vendor: "apple", architecture: "metal-3", device: "", description: "",
   isFallbackAdapter: false }`；`preferredCanvasFormat: "bgra8unorm"`；显式
   `configure({ format: "rgba8unorm", alphaMode: "opaque", usage: 17 })` 成功；
@@ -329,7 +330,7 @@ ADR-0026 并同步 ADR-0022 / 07-graphics-abstraction 文档）：
 ## 未覆盖范围 / 证据等级声明
 
 本 spike 的证据等级是 **2（本机 headless Chrome 真实 WebGPU + WebGL2）**。历史记录中的
-“26/26”是本机多次运行的通过结果，不是跨驱动或真机稳定性承诺；present 后读回探针已改成
+“31/31”（含新增 5 项 3D/builtin）是本机多次运行的通过结果，不是跨驱动或真机稳定性承诺；present 后读回探针已改成
 skipped，需在后续多次重跑中确认。以下**未覆盖**，不能据此宣称通过：
 
 - 微信小游戏 WebGPU（`wx.getGPU()`）：需微信 ≥ 8.0.79 / 基础库 ≥ 3.17.3 / Android ≥ 10.0，

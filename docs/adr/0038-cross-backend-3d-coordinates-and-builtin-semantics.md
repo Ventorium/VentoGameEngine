@@ -49,8 +49,8 @@
 
 ### 负面 / 约束（证据等级）
 
-- 3D 的修复证据为**等级 1**（fake GL + 真实 naga GLSL/meta 的 UBO 字节断言、绕序 det 推导）；**未在真实浏览器 WebGPU+WebGL2 上做 3D 深度/朝向/像素验证**（ADR-0037 遗留项仍需补）。
-- builtin 双后端一致性为**等级 1**（fake WebGPU + fake GL 的属性偏移断言）；真实驱动上 builtin 值未被像素化验证。
+- 等级 1 证据：fake GL + 真实 naga GLSL/meta 的 UBO 字节断言、绕序 det 推导；fake WebGPU + fake GL 的属性偏移断言。
+- **2026-12-17 已补等级 2 证据**：`assets/shaders/builtin-probe.wgsl`（WGSL 唯一事实来源）+ `examples/web-gpu-demo/advanced-suites.ts` + `tools/spikes/web-gpu-demo/run.ts` 在真实 headless Chrome WebGPU+WebGL2 上跑 5 项新检查：3D 与 builtin 两套 160×160 图像分别 `mismatchPixels:0`/`maxChannelDelta:0`，hash 两后端相同；3D 中心像素 `[255,13,13,255]` 证明正面/深度正确，builtin 三列绿色通道 `0/128/255` 证明 `instance_index` 从 0 起。仍不等于其他驱动或真机。
 - WebGPU 放弃原生 `baseVertex`/`firstInstance` 的参数直传，改为每次 draw 重绑顶点缓冲以应用偏移，理论上增加 draw-time 的 `setVertexBuffer` 调用；性能影响未实测，不得据"应该更快/更慢"下结论。
 
 ## 实现状态

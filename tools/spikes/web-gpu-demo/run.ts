@@ -57,10 +57,22 @@ const INDEX_HTML_FILE = join(EXAMPLE_DIR, 'index.html');
 const SHADER_SRC_DIR = join(REPO_ROOT, 'assets', 'shaders');
 const SPRITE_WGSL_FILE = 'sprite-batch.wgsl';
 const MIPMAP_BLIT_WGSL_FILE = 'mipmap-blit.wgsl';
+const MESH_LIT_WGSL_FILE = 'mesh-lit.wgsl';
+const BUILTIN_PROBE_WGSL_FILE = 'builtin-probe.wgsl';
 const SPRITE_SHADER_FILES = {
   vertex: 'sprite-batch.vertex.webgl2.glsl',
   fragment: 'sprite-batch.fragment.webgl2.glsl',
   meta: 'sprite-batch.webgl2.meta.json',
+} as const;
+const MESH_LIT_SHADER_FILES = {
+  vertex: 'mesh-lit.vertex.webgl2.glsl',
+  fragment: 'mesh-lit.fragment.webgl2.glsl',
+  meta: 'mesh-lit.webgl2.meta.json',
+} as const;
+const BUILTIN_SHADER_FILES = {
+  vertex: 'builtin-probe.vertex.webgl2.glsl',
+  fragment: 'builtin-probe.fragment.webgl2.glsl',
+  meta: 'builtin-probe.webgl2.meta.json',
 } as const;
 const SHADER_DIR_NAME = 'shaders';
 const RUN_DIR_PREFIX = 'vento-web-gpu-demo-';
@@ -340,6 +352,11 @@ interface ShaderArtifactFile {
   readonly bytes: number | null;
 }
 
+interface GeneratedShaderBundle {
+  readonly meta: unknown;
+  readonly files: Readonly<Record<string, string>>;
+}
+
 interface ShaderArtifacts {
   readonly dir: string;
   readonly files: readonly ShaderArtifactFile[];
@@ -352,18 +369,25 @@ interface ShaderArtifacts {
     readonly bytes: number;
     readonly hash: string;
   };
-}
-
-interface SpriteShaderBundle {
-  readonly meta: unknown;
-  readonly files: Readonly<Record<string, string>>;
+  readonly meshLitShaderText: {
+    readonly bytes: number;
+    readonly hash: string;
+  };
+  readonly builtinProbeShaderText: {
+    readonly bytes: number;
+    readonly hash: string;
+  };
 }
 
 async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
-  readonly bundle: SpriteShaderBundle;
+  readonly bundle: GeneratedShaderBundle;
+  readonly meshLitBundle: GeneratedShaderBundle;
+  readonly builtinBundle: GeneratedShaderBundle;
   readonly artifacts: ShaderArtifacts;
   readonly wgslSource: string;
   readonly mipmapWgslSource: string;
+  readonly meshLitShaderText: string;
+  readonly builtinProbeShaderText: string;
 }> {
   const cargoCheck = Bun.which('cargo');
   try {
@@ -374,11 +398,15 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
         ? ' (cargo was not found on PATH; the build-time shader compiler requires cargo)'
         : '';
     throw new Error(
-      `failed to build sprite-batch shaders via tools/build-engine-shaders.ts${hint}: ${errorMessage(error)}`,
+      `failed to build engine shaders via tools/build-engine-shaders.ts${hint}: ${errorMessage(error)}`,
     );
   }
 
-  const generatedNames = [SPRITE_SHADER_FILES.vertex, SPRITE_SHADER_FILES.fragment, SPRITE_SHADER_FILES.meta];
+  const generatedNames = [
+    SPRITE_SHADER_FILES.vertex, SPRITE_SHADER_FILES.fragment, SPRITE_SHADER_FILES.meta,
+    MESH_LIT_SHADER_FILES.vertex, MESH_LIT_SHADER_FILES.fragment, MESH_LIT_SHADER_FILES.meta,
+    BUILTIN_SHADER_FILES.vertex, BUILTIN_SHADER_FILES.fragment, BUILTIN_SHADER_FILES.meta,
+  ];
   const files: ShaderArtifactFile[] = generatedNames.map((name) => {
     const path = join(shaderDir, name);
     let present = false;
@@ -416,7 +444,22 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
     present: mipmapWgslSource.length > 0,
     bytes: Buffer.byteLength(mipmapWgslSource, 'utf8'),
   };
-  const allFiles = [...files, wgslFile, mipmapWgslFile];
+  const readWgsl = (name: string): { readonly source: string; readonly file: ShaderArtifactFile } => {
+    const path = join(SHADER_SRC_DIR, name);
+    let source = '';
+    try {
+      source = readFileSync(path, 'utf8');
+    } catch (error) {
+      throw new Error(`failed to read WGSL asset ${path}: ${errorMessage(error)}`);
+    }
+    return {
+      source,
+      file: { name, present: source.length > 0, bytes: Buffer.byteLength(source, 'utf8') },
+    };
+  };
+  const meshLitShaderText = readWgsl(MESH_LIT_WGSL_FILE);
+  const builtinProbeShaderText = readWgsl(BUILTIN_PROBE_WGSL_FILE);
+  const allFiles = [...files, wgslFile, mipmapWgslFile, meshLitShaderText.file, builtinProbeShaderText.file];
   const allPresent = allFiles.every((file) => file.present && (file.bytes ?? 0) > 0);
   if (!allPresent) {
     throw new Error(
@@ -434,14 +477,36 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
   } catch (error) {
     throw new Error(`failed to parse ${SPRITE_SHADER_FILES.meta}: ${errorMessage(error)}`);
   }
+  const readGeneratedBundle = (filesDesc: { readonly vertex: string; readonly fragment: string; readonly meta: string }): GeneratedShaderBundle => {
+    const bundleMetaText = readFileSync(join(shaderDir, filesDesc.meta), 'utf8');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bundleMetaText);
+    } catch (error) {
+      throw new Error(`failed to parse ${filesDesc.meta}: ${errorMessage(error)}`);
+    }
+    return {
+      meta: parsed,
+      files: {
+        [filesDesc.vertex]: readFileSync(join(shaderDir, filesDesc.vertex), 'utf8'),
+        [filesDesc.fragment]: readFileSync(join(shaderDir, filesDesc.fragment), 'utf8'),
+      },
+    };
+  };
+  const meshLitBundle = readGeneratedBundle(MESH_LIT_SHADER_FILES);
+  const builtinBundle = readGeneratedBundle(BUILTIN_SHADER_FILES);
   const glslFiles: Record<string, string> = {
     [SPRITE_SHADER_FILES.vertex]: readFileSync(join(shaderDir, SPRITE_SHADER_FILES.vertex), 'utf8'),
     [SPRITE_SHADER_FILES.fragment]: readFileSync(join(shaderDir, SPRITE_SHADER_FILES.fragment), 'utf8'),
   };
   return {
     bundle: { meta, files: glslFiles },
+    meshLitBundle,
+    builtinBundle,
     wgslSource,
     mipmapWgslSource,
+    meshLitShaderText: meshLitShaderText.source,
+    builtinProbeShaderText: builtinProbeShaderText.source,
     artifacts: {
       dir: shaderDir,
       files: allFiles,
@@ -453,6 +518,14 @@ async function buildAndReadShaderArtifacts(shaderDir: string): Promise<{
       mipmapWgsl: {
         bytes: Buffer.byteLength(mipmapWgslSource, 'utf8'),
         hash: hashText(mipmapWgslSource),
+      },
+      meshLitShaderText: {
+        bytes: Buffer.byteLength(meshLitShaderText.source, 'utf8'),
+        hash: hashText(meshLitShaderText.source),
+      },
+      builtinProbeShaderText: {
+        bytes: Buffer.byteLength(builtinProbeShaderText.source, 'utf8'),
+        hash: hashText(builtinProbeShaderText.source),
       },
     },
   };
@@ -481,13 +554,21 @@ function cleanupRunDir(runDir: string): void {
 
 async function buildPageBundle(
   runDir: string,
-  shaderBundle: SpriteShaderBundle,
+  shaderBundle: GeneratedShaderBundle,
+  meshLitBundle: GeneratedShaderBundle,
+  builtinBundle: GeneratedShaderBundle,
   wgslSource: string,
   mipmapWgslSource: string,
+  meshLitShaderText: string,
+  builtinProbeShaderText: string,
 ): Promise<{ readonly file: string; readonly bytes: number }> {
   const shaderDefine = JSON.stringify(shaderBundle);
   const wgslDefine = JSON.stringify(wgslSource);
   const mipmapWgslDefine = JSON.stringify(mipmapWgslSource);
+  const meshLitShaderDefine = JSON.stringify(meshLitBundle);
+  const meshLitShaderTextDefine = JSON.stringify(meshLitShaderText);
+  const builtinShaderDefine = JSON.stringify(builtinBundle);
+  const builtinWgslDefine = JSON.stringify(builtinProbeShaderText);
   let result: Awaited<ReturnType<typeof Bun.build>>;
   try {
     result = await Bun.build({
@@ -501,6 +582,10 @@ async function buildPageBundle(
         __VENTO_SPRITE_SHADER__: shaderDefine,
         __VENTO_SPRITE_WGSL__: wgslDefine,
         __VENTO_MIPMAP_BLIT_WGSL__: mipmapWgslDefine,
+        __VENTO_MESH_LIT_SHADER__: meshLitShaderDefine,
+        __VENTO_MESH_LIT_WGSL__: meshLitShaderTextDefine,
+        __VENTO_BUILTIN_SHADER__: builtinShaderDefine,
+        __VENTO_BUILTIN_PROBE_WGSL__: builtinWgslDefine,
       },
     });
   } catch (error) {
@@ -1013,6 +1098,7 @@ export interface WebGPU2DDemoJsonReport {
   readonly golden?: unknown;
   readonly screenshot?: unknown;
   readonly mipmap?: unknown;
+  readonly advanced?: unknown;
   readonly diagnostics?: unknown;
   readonly page?: Record<string, unknown>;
 }
@@ -1156,13 +1242,20 @@ async function main(): Promise<number> {
     run.runDir = runDir;
     const shaderDir = join(runDir, SHADER_DIR_NAME);
     mkdirSync(shaderDir, { recursive: true });
-    const { bundle, artifacts, wgslSource, mipmapWgslSource } =
-      await buildAndReadShaderArtifacts(shaderDir);
+    const {
+      bundle, meshLitBundle, builtinBundle, artifacts,
+      wgslSource, mipmapWgslSource, meshLitShaderText, builtinProbeShaderText,
+    } = await buildAndReadShaderArtifacts(shaderDir);
     shaderArtifacts = artifacts;
     if (wgslSource.length === 0) throw new Error('WGSL asset is empty');
     if (mipmapWgslSource.length === 0) throw new Error('mipmap-blit WGSL asset is empty');
+    if (meshLitShaderText.length === 0) throw new Error('mesh-lit WGSL asset is empty');
+    if (builtinProbeShaderText.length === 0) throw new Error('builtin-probe WGSL asset is empty');
 
-    const bundleInfo = await buildPageBundle(runDir, bundle, wgslSource, mipmapWgslSource);
+    const bundleInfo = await buildPageBundle(
+      runDir, bundle, meshLitBundle, builtinBundle,
+      wgslSource, mipmapWgslSource, meshLitShaderText, builtinProbeShaderText,
+    );
     bundleBytes = bundleInfo.bytes;
 
     const server = startPageServer(runDir);
@@ -1298,6 +1391,7 @@ async function main(): Promise<number> {
           golden: page['golden'],
           screenshot: page['screenshot'],
           ...(page['mipmap'] === undefined ? {} : { mipmap: page['mipmap'] }),
+          ...(page['advanced'] === undefined ? {} : { advanced: page['advanced'] }),
           page,
         }),
     diagnostics: reportDiagnostics,

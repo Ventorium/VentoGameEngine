@@ -76,7 +76,13 @@ function importSpecifiers(source: string): string[] {
 }
 
 function isAllowedExampleSpecifier(specifier: string): boolean {
-  return specifier === '@ventogame/graphics' || specifier === '@ventogame/renderer-2d';
+  return (
+    specifier === '@ventogame/graphics' ||
+    specifier === '@ventogame/renderer-2d' ||
+    specifier === '@ventogame/renderer-3d' ||
+    specifier.startsWith('./') ||
+    (specifier.startsWith('../') && specifier.includes('/packages/renderer-3d/'))
+  );
 }
 
 function isAllowedToolSpecifier(specifier: string): boolean {
@@ -258,6 +264,10 @@ function makePage(): Record<string, unknown> {
       },
     },
     mipmap: makeMipmap(),
+    advanced: {
+      mesh3d: { comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 } },
+      builtinProbe: { comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 } },
+    },
     screenshot: {
       bytes: 230663,
       width: 320,
@@ -300,6 +310,7 @@ function makeReport(): Record<string, unknown> {
     golden: structuredClone(page['golden']),
     screenshot: structuredClone(page['screenshot']),
     mipmap: structuredClone(page['mipmap']),
+    advanced: structuredClone(page['advanced']),
     bundleBytes: 402644,
     durationMs: 1234,
     diagnostics: {
@@ -426,6 +437,9 @@ describe('web-gpu-demo 静态契约 — 无手写 GLSL / WGSL / 运行时转译 
     expect(main).toContain('loadNagaShaderMeta');
     expect(main).toContain('buildMipmapBlitShaderModuleDescriptor');
     expect(main).toContain('executeRawMipmapBlit');
+    expect(main).toContain('__VENTO_MESH_LIT_WGSL__');
+    expect(main).toContain('__VENTO_BUILTIN_PROBE_WGSL__');
+    expect(main).toContain('runAdvancedSuites');
 
     expect(run).toContain('__VENTO_SPRITE_WGSL__');
     expect(run).toContain('__VENTO_SPRITE_SHADER__');
@@ -434,6 +448,10 @@ describe('web-gpu-demo 静态契约 — 无手写 GLSL / WGSL / 运行时转译 
     expect(run).toContain("MIPMAP_BLIT_WGSL_FILE = 'mipmap-blit.wgsl'");
     expect(run).toContain("'sprite-batch.wgsl'");
     expect(run).toContain('mipmapWgslSource');
+    expect(run).toContain("MESH_LIT_WGSL_FILE = 'mesh-lit.wgsl'");
+    expect(run).toContain("BUILTIN_PROBE_WGSL_FILE = 'builtin-probe.wgsl'");
+    expect(run).toContain('meshLitShaderText');
+    expect(run).toContain('builtinProbeShaderText');
     expect(run).toContain("'assets', 'shaders'");
     expect(run).toContain('buildEngineShaders');
     expect(run).toContain('define:');
@@ -666,8 +684,8 @@ describe('web-gpu-demo 静态契约 — 驱动与页面标记', () => {
     for (const doc of [exampleReadme, spikeReadme]) {
       expect(doc).toContain('2026-12-16');
       expect(doc).toMatch(/等级 2|level 2/i);
-      expect(doc).toContain('26/26');
-      expect(doc).toContain('原有 23 项');
+      expect(doc).toContain('31/31');
+      expect(doc).toContain('原有 26 项');
       expect(doc).toContain('9551f4fcf4fb7280');
       expect(doc).toMatch(/mismatchPixels[^\n]*0|0 mismatch/);
       expect(doc).toContain('微信');
