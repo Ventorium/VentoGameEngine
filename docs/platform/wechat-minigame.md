@@ -123,7 +123,7 @@
 约束：
 
 - **Android 最多同时播放 10 个音频**，超出部分有损处理（开发者不感知）→ 引擎侧 voice 池 + 优先级抢占。
-- **iOS 高性能模式不支持 `useWebAudioImplement`** → 探测后降级。
+- **iOS 高性能模式不支持 `useWebAudioImplement`** → 探测后降级（适配器构造期探测 `createWebAudioContext()`，抛错/缺方法时能力降级为不可用）。
 - **iOS 长音频不支持设置 `playbackRate`**。
 - 最佳实践：相同音效**复用实例**；不再使用的实例调用 `destroy()` 释放。
 - WebAudio 在 iOS 高性能模式的特殊情况：
