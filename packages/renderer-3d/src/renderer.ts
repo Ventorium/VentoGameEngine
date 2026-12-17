@@ -65,6 +65,7 @@ import {
   MeshGpuResource,
 } from './mesh';
 import {
+  flipClipYRow,
   OBJECT_UNIFORMS_BYTES,
   OBJECT_UNIFORMS_LAYOUT,
   packObjectUniforms,
@@ -294,6 +295,8 @@ export class MeshLitRenderer {
   private readonly device: GraphicsDevice;
   private readonly label: string;
   private readonly maxObjects: number;
+  /** GLSL ES 3.00 变体经 naga 翻转 y；写入场景 UBO 前需 flip clip.y 行抵消（见 material.flipClipYRow）。 */
+  private readonly flipsClipY: boolean;
   private readonly vertexShader: ShaderHandle;
   private readonly fragmentShader: ShaderHandle;
   private readonly sceneLayout: BindGroupLayoutHandle;
@@ -399,6 +402,7 @@ export class MeshLitRenderer {
     this.device = device;
     this.label = label;
     this.maxObjects = maxObjects;
+    this.flipsClipY = shader.language === 'glsl-es-300';
 
     const created: ResourceHandle[] = [];
     const track = <T extends ResourceHandle>(handle: T): T => {
@@ -545,7 +549,12 @@ export class MeshLitRenderer {
       return { objects: 0, drawCalls: 0, vertices: 0, triangles: 0, uniformUploads: 0 };
     }
 
-    const sceneBytes = packSceneUniforms(sceneData);
+    // GLSL 变体：naga 会翻转 gl_Position.y（见 ADR-0038）；先 flip clip.y 行抵消，
+    // 使 3D 场景在 WebGL2 不镜像、且 CCW 正面 / back 剔除绕序正确。WGSL 变体原样写入。
+    const effectiveSceneData: SceneUniformData = this.flipsClipY
+      ? { ...sceneData, viewProjection: flipClipYRow(sceneData.viewProjection) }
+      : sceneData;
+    const sceneBytes = packSceneUniforms(effectiveSceneData);
 
     const prepared: PreparedObject[] = [];
     let totalVertices = 0;
@@ -728,9 +737,21 @@ export function sceneUniformDataFromScene(scene: MeshLitScene): SceneUniformData
   return buildSceneData(scene);
 }
 
-/** 场景 UBO 字节辅助（导出供示例 / 测试对照）。 */
-export function sceneUniformBytesFromScene(scene: MeshLitScene): Uint8Array {
-  return packSceneUniforms(buildSceneData(scene));
+/**
+ * 场景 UBO 字节辅助（导出供示例 / 测试对照）。
+ * 传 `language: 'glsl-es-300'` 时应用与 MeshLitRenderer 相同的 clip.y 行补偿；
+ * 缺省（WGSL / WebGPU 规范约定）不做翻转。
+ */
+export function sceneUniformBytesFromScene(
+  scene: MeshLitScene,
+  language?: 'glsl-es-300' | 'wgsl',
+): Uint8Array {
+  const data = buildSceneData(scene);
+  return packSceneUniforms(
+    language === 'glsl-es-300'
+      ? { ...data, viewProjection: flipClipYRow(data.viewProjection) }
+      : data,
+  );
 }
 
 /** 供外部检查对象材质/模型是否合法并打包（不访问 GPU）。 */

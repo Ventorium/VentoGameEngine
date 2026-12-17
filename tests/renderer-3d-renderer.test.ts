@@ -52,6 +52,7 @@ import {
   createBoxMesh,
   createMeshData,
   createQuadMesh,
+  flipClipYRow,
   meshLitShaderFromGenerated,
   meshLitShaderFromWgsl,
   MESH_VERTEX_LAYOUT,
@@ -439,7 +440,8 @@ describe('WebGL2（fake GL + 真实 naga GLSL）：MeshLitRenderer', () => {
     // UBO 写入：scene 128B + object0 160B + object1 160B（写入全走 UNIFORM_BUFFER）
     const writes = slice.filter((call) => call.method === 'bufferSubData');
     expect(writes).toHaveLength(3);
-    const expectedScene = sceneUniformBytesFromScene(scene);
+    // ADR-0038：GLSL 变体写 UBO 前 flip clip.y 行，抵消 naga 的 y 翻转。
+    const expectedScene = sceneUniformBytesFromScene(scene, 'glsl-es-300');
     expect(Array.from(bytesOf(writes[0]!.args[2]))).toEqual(Array.from(expectedScene));
     expect(bytesOf(writes[0]!.args[2])).toHaveLength(128);
     expect(Array.from(bytesOf(writes[1]!.args[2]))).toEqual(
@@ -918,5 +920,54 @@ describe('WebGPU（fake WebGPU + 真实 WGSL）：MeshLitRenderer', () => {
     expect(fake.createdOf('render-pipeline')).toHaveLength(0);
     expect(fake.createdOf('bind-group')).toHaveLength(0);
     expect(device.destroyedHandles).toHaveLength(0);
+  });
+});
+
+describe('ADR-0038：3D 跨后端 clip.y 补偿（WebGL2 镜像 / 背面剔除修复）', () => {
+  test('flipClipYRow 只翻转 clip.y 行 m[1]/m[5]/m[9]/m[13]，不修改输入，其余元素不变', () => {
+    const m = new Float32Array(16);
+    for (let i = 0; i < 16; i += 1) m[i] = i + 1;
+    const before = Array.from(m);
+    const flipped = flipClipYRow(m);
+    expect(Array.from(m)).toEqual(before); // 不修改输入
+    expect(flipped).not.toBe(m);
+    for (const i of [1, 5, 9, 13]) expect(flipped[i]).toBe(-before[i]!);
+    for (let i = 0; i < 16; i += 1) {
+      if (![1, 5, 9, 13].includes(i)) expect(flipped[i]).toBe(before[i]);
+    }
+  });
+
+  test('两次 flip 恢复原矩阵（GLSL 变体 flip 抵消 naga 的 y 翻转，绕序 det 复原）', () => {
+    const m = new Float32Array(16);
+    for (let i = 0; i < 16; i += 1) m[i] = (i % 4) + i * 0.5;
+    const twice = flipClipYRow(flipClipYRow(m));
+    expect(Array.from(twice)).toEqual(Array.from(m));
+  });
+
+  test('sceneUniformBytesFromScene：GLSL 变体 viewProjection 的前 64 字节按 clip.y 行翻转，WGSL 不变', () => {
+    const scene = makeScene();
+    const wgslBytes = sceneUniformBytesFromScene(scene, 'wgsl');
+    const glslBytes = sceneUniformBytesFromScene(scene, 'glsl-es-300');
+    const defaultBytes = sceneUniformBytesFromScene(scene);
+    expect(Array.from(defaultBytes)).toEqual(Array.from(wgslBytes)); // 缺省 = WGSL 规范矩阵
+    // 前 64 字节是 viewProjection（16 floats），按列主序 m[1]/m[5]/m[9]/m[13] 取反。
+    const view = new DataView(wgslBytes.buffer, wgslBytes.byteOffset, wgslBytes.byteLength);
+    const glslView = new DataView(glslBytes.buffer, glslBytes.byteOffset, glslBytes.byteLength);
+    for (const floatIndex of [1, 5, 9, 13]) {
+      expect(glslView.getFloat32(floatIndex * 4, true)).toBeCloseTo(-view.getFloat32(floatIndex * 4, true), 5);
+    }
+    for (let i = 0; i < 16; i += 1) {
+      if (![1, 5, 9, 13].includes(i)) {
+        expect(glslView.getFloat32(i * 4, true)).toBe(view.getFloat32(i * 4, true));
+      }
+    }
+    // 其余 UBO 字段（cameraPosition / light / ambient）不受影响
+    for (let byte = 64; byte < 128; byte += 4) {
+      expect(glslView.getFloat32(byte, true)).toBe(view.getFloat32(byte, true));
+    }
+  });
+
+  test('非法矩阵 → INVALID_ARGUMENT', () => {
+    expectEngineError(() => flipClipYRow([1, 2, 3] as never), 'INVALID_ARGUMENT');
   });
 });

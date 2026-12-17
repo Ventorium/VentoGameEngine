@@ -15,6 +15,9 @@
  * - 非法配置**不修改任何状态**（原子校验）。
  *
  * 说明：本模块自动生成的 token 只是**幂等键**，不是安全凭据，不能用于鉴权或防伪。
+ * `server-verified` 发放不信任调用方自报的 `verification` / `receipt`：必须注入
+ * `verifyReceipt` 验签端口（由持有服务端密钥的上层实现），验签通过才发放；未注入
+ * 端口或验签失败一律 fail closed（红线 19）。
  */
 
 import { EngineError } from './errors';
@@ -49,6 +52,23 @@ export interface RewardPolicy extends RewardFrequencyCap {
   readonly grantPolicy?: RewardGrantPolicy;
 }
 
+/** 验签上下文：让上层可绑定 token / placement / payload 校验 receipt，防重放与串位。 */
+export interface ReceiptVerificationContext {
+  readonly receipt: string;
+  readonly token: string;
+  readonly placementId: string;
+  readonly payload?: unknown;
+}
+
+/**
+ * 服务端凭据验签端口。由持有服务端密钥 / 校验能力的上层注入；本模块只调用并信任其
+ * 布尔结论，不自行解析 receipt。实现必须：
+ * - 在服务端或通过可信通道校验 receipt 的签名 / 有效期 / 一次性状态；
+ * - 对任何无法确证的凭据返回 `false`（fail closed），不得仅凭非空字符串返回 `true`。
+ * 验签函数抛错按发放失败处理（`INTERNAL`），不消费 token。
+ */
+export type ReceiptVerifier = (context: ReceiptVerificationContext) => boolean;
+
 export interface RewardGuardOptions {
   /**
    * 毫秒时间源（返回非负有限数）。不注入时，所有需要时间的 API 必须显式传 `now` 参数；
@@ -57,6 +77,11 @@ export interface RewardGuardOptions {
   readonly now?: () => number;
   /** 初始点位策略；任一非法时构造原子失败，不创建部分状态。 */
   readonly placements?: Readonly<Record<string, RewardPolicy>>;
+  /**
+   * `server-verified` 凭据验签端口。未注入时任何 `server-verified` 发放都 fail closed
+   * （`CAPABILITY_UNAVAILABLE`），客户端自报的 verification / 任意 receipt 均无法通过。
+   */
+  readonly verifyReceipt?: ReceiptVerifier;
 }
 
 /** `allowed: false` 时触发的限制类型。 */
@@ -406,18 +431,27 @@ function copyPolicy(policy: RewardPolicy): RewardPolicy {
  */
 export class RewardGuard {
   private readonly clock: (() => number) | undefined;
+  private readonly verifyReceipt: ReceiptVerifier | undefined;
   private readonly placements = new Map<string, PlacementState>();
   private readonly tokens = new Map<string, TokenState>();
   private nextTokenSeq = 1;
 
   constructor(options: RewardGuardOptions = {}) {
     if (typeof options !== 'object' || options === null) {
-      throw invalidArgument('RewardGuard options must be an object', { path: 'options' }, '传入 { now?, placements? }');
+      throw invalidArgument('RewardGuard options must be an object', { path: 'options' }, '传入 { now?, placements?, verifyReceipt? }');
     }
     if (options.now !== undefined && typeof options.now !== 'function') {
       throw invalidArgument('options.now must be a function returning milliseconds', { path: 'now', value: typeof options.now }, NOW_HINT);
     }
+    if (options.verifyReceipt !== undefined && typeof options.verifyReceipt !== 'function') {
+      throw invalidArgument(
+        'options.verifyReceipt must be a function returning boolean',
+        { path: 'verifyReceipt', value: typeof options.verifyReceipt },
+        '注入 (context) => boolean 的服务端验签端口；不可信实现应返回 false',
+      );
+    }
     this.clock = options.now;
+    this.verifyReceipt = options.verifyReceipt;
 
     const placements = options.placements;
     if (placements !== undefined) {
@@ -637,6 +671,54 @@ export class RewardGuard {
       );
     }
     const receipt = verification === 'server-verified' ? validateReceipt(options.receipt) : undefined;
+
+    // 红线 19：任何 server-verified 发放都必须经注入的验签端口确证。
+    // 调用方自报的 verification / 任意非空 receipt 都不能自证；未注入端口或验签失败 fail closed。
+    // 验签在任何状态写入前完成，失败不消费 token。
+    if (verification === 'server-verified') {
+      if (this.verifyReceipt === undefined) {
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          'server-verified reward grant requires an injected verifyReceipt verifier',
+          {
+            details: {
+              path: 'options.verifyReceipt',
+              placementId: entry.placementId,
+              token: normalizedToken,
+            },
+            hint: '构造 RewardGuard 时注入持有服务端密钥的 verifyReceipt 端口；客户端不能自证高价值奖励',
+          },
+        );
+      }
+      let verified: boolean;
+      try {
+        verified = this.verifyReceipt({
+          receipt: receipt!,
+          token: normalizedToken,
+          placementId: entry.placementId,
+          ...(options.payload === undefined ? {} : { payload: options.payload }),
+        });
+      } catch (err) {
+        throw new EngineError('INTERNAL', 'injected verifyReceipt verifier threw', {
+          cause: err,
+          details: { path: 'options.verifyReceipt', placementId: entry.placementId, token: normalizedToken },
+        });
+      }
+      if (verified !== true) {
+        throw new EngineError(
+          'CAPABILITY_UNAVAILABLE',
+          'server-verified receipt failed verification',
+          {
+            details: {
+              path: 'grant.receipt',
+              placementId: entry.placementId,
+              token: normalizedToken,
+            },
+            hint: 'receipt 未通过服务端验签（签名/有效期/一次性校验失败）；不得发放高价值奖励',
+          },
+        );
+      }
+    }
     const grantedAtMs = this.resolveNow(options.now);
 
     const record: RewardGrantRecord = {

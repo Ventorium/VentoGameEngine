@@ -177,6 +177,8 @@ export class WeChatAdsService implements AdsService {
   private readonly activeBanners = new Map<string, ActiveBannerRecord>();
   private bannerCounter = 0;
   private disposed = false;
+  /** dispose 递增，用于作废 await 挂起期间发起的异步展示流程（generation 校验）。 */
+  private generation = 0;
 
   declare preload?: (placementId: string) => Promise<ServiceResult<void>>;
   declare showRewarded?: (placementId: string, options?: ShowRewardedOptions) => Promise<AdResult>;
@@ -289,6 +291,8 @@ export class WeChatAdsService implements AdsService {
       return;
     }
     this.disposed = true;
+    // 作废所有 await 挂起中的展示流程：它们恢复后会因 generation 不匹配而 fail closed。
+    this.generation += 1;
 
     for (const slot of this.rewardedSlots.values()) {
       const pending = slot.pending;
@@ -549,10 +553,16 @@ export class WeChatAdsService implements AdsService {
       }
 
       // 奖励确认弹窗（控制反转）：在创建/展示广告之前调用；拒绝时不得展示广告。
+      // 记录 generation：确认弹窗可能长时间挂起，期间若 dispose() 则不得再创建/展示广告。
+      const generationAtShow = this.generation;
       if (options !== undefined) {
         const confirmResult = await this.runRewardedConfirm(placement, options);
         if (confirmResult !== undefined) {
           return confirmResult;
+        }
+        // dispose 可能在 await 期间发生：重检 disposed + generation，fail closed。
+        if (this.disposed || this.generation !== generationAtShow) {
+          return channelDisabledAdResult(placementId);
         }
       }
 

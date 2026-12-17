@@ -10,7 +10,8 @@
  * - `setScissorRect`：共享校验（有限数字、宽高 >= 0）后，WebGPU 额外要求 x / y / width /
  *   height 为非负 32 位整数；负数 / 小数报 `INVALID_ARGUMENT`，不静默取整 / 钳制；
  * - `clearDepth` / `clearStencil` 对无深度 / 无模板目标报 `INVALID_ARGUMENT`（不静默忽略）；
- * - `baseVertex` / `firstInstance` 原样传给 WebGPU 原生 drawIndexed，不做 GL 偏移仿真。
+ * - `baseVertex` / `firstInstance`（ADR-0038）：原生 drawIndexed 归零，改为对 vertex-step /
+ *   instance-step 属性做指针偏移仿真，使 builtin vertex_index / instance_index 与 WebGL2 一致。
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -1111,7 +1112,7 @@ describe('G4b-2a — draw 契约与原生调用（ADR-0019，fake WebGPU，证�
     gpu.abortFrame(encoder);
   });
 
-  test('draw 参数与原生调用：instanceCount / firstVertex / firstInstance 显式传入，原生调用为 4 参数', () => {
+  test('draw 参数与原生调用：firstVertex 原样传；firstInstance 归零 + instance-step 属性偏移仿真（ADR-0038）', () => {
     const { fake, gpu, target, group, pipeline } = setupBasicDraw();
     const vertexBuffer = gpu.createBuffer({ size: 64, usage: ['vertex'] });
     const encoder = gpu.beginFrame();
@@ -1123,7 +1124,9 @@ describe('G4b-2a — draw 契约与原生调用（ADR-0019，fake WebGPU，证�
 
     const calls = passCallsFor(fake, pass, 'draw');
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.args).toEqual([3, 2, 1, 4]);
+    // 契约（ADR-0019 §6）：instance_index 从 0 起，故原生 firstInstance 归零。
+    expect(calls[0]?.args).toEqual([3, 2, 1, 0]);
+    // 默认 layout 为 vertex-step：firstInstance 不改变 vertex-step 属性偏移，仍为 setVertexBuffer 的 8。
     expect(passCallsFor(fake, pass, 'setVertexBuffer').at(-1)?.args).toEqual([
       0,
       fake.createdOf('buffer').at(-1)?.handle,
@@ -1250,7 +1253,13 @@ describe('G4b-2a — draw 契约与原生调用（ADR-0019，fake WebGPU，证�
     // firstInstance=1, instanceCount=1 需要 (1+1-1)*4+4=8 合法；instanceCount=2 需要 12 越界。
     expectEngineError(() => pass.draw(3, 2, 0, 1), 'INVALID_ARGUMENT');
     pass.draw(3, 1, 0, 1);
-    expect(passCallsFor(fake, pass, 'draw').at(-1)?.args).toEqual([3, 1, 0, 1]);
+    // ADR-0038：原生 firstInstance 归零；instance-step（slot 1, stride 4）偏移仿真 += 1*4=4。
+    expect(passCallsFor(fake, pass, 'draw').at(-1)?.args).toEqual([3, 1, 0, 0]);
+    expect(passCallsFor(fake, pass, 'setVertexBuffer').at(-1)?.args).toEqual([
+      1,
+      fake.createdOf('buffer').at(-1)?.handle,
+      4,
+    ]);
     // vertex buffer 只允许 3 个顶点：firstVertex=1,vertexCount=3 需要 (1+3-1)*8+8=32 > 24。
     expectEngineError(() => pass.draw(3, 1, 1, 0), 'INVALID_ARGUMENT');
     pass.draw(2, 1, 1, 0); // 需要 (1+2-1)*8+8=24 合法
@@ -1338,7 +1347,7 @@ describe('G4b-2a — drawIndexed 契约与原生调用（ADR-0019，fake WebGPU�
     base.gpu.abortFrame(encoder);
   });
 
-  test('drawIndexed 参数校验（非负整数）与原生调用顺序：setVertexBuffer → setIndexBuffer → drawIndexed（5 参数原样）', () => {
+  test('drawIndexed 参数校验（非负整数）与原生调用顺序：setVertexBuffer → setIndexBuffer → drawIndexed（baseVertex/firstInstance 归零 + 偏移仿真）', () => {
     const { fake, gpu, target, group, pipeline, indexBuffer } = setupIndexed();
     const vertexBuffer = gpu.createBuffer({ size: 64, usage: ['vertex'] });
     const encoder = gpu.beginFrame();
@@ -1380,9 +1389,11 @@ describe('G4b-2a — drawIndexed 契约与原生调用（ADR-0019，fake WebGPU�
       'setIndexBuffer',
       'drawIndexed',
     ]);
-    expect(relevant[0]?.args).toEqual([0, fake.createdOf('buffer')[2]?.handle, 0]);
+    // ADR-0038：baseVertex=2 → vertex-step(slot0, stride 8) 偏移 += 2*8=16；
+    // firstInstance=4 → 无 instance-step 布局，不改偏移；原生 drawIndexed 两参数归零。
+    expect(relevant[0]?.args).toEqual([0, fake.createdOf('buffer')[2]?.handle, 16]);
     expect(relevant[1]?.args).toEqual([fake.createdOf('buffer')[1]?.handle, 'uint16', 2]);
-    expect(relevant[2]?.args).toEqual([3, 2, 1, 2, 4]);
+    expect(relevant[2]?.args).toEqual([3, 2, 1, 0, 0]);
     encoder.endPass();
     gpu.abortFrame(encoder);
   });
@@ -1415,7 +1426,7 @@ describe('G4b-2a — drawIndexed 契约与原生调用（ADR-0019，fake WebGPU�
     gpu.abortFrame(encoder);
   });
 
-  test('baseVertex 顶点范围：按 baseVertex 起始校验（仅最小顶点），baseVertex / firstInstance 原样传递不仿真偏移', () => {
+  test('baseVertex 顶点范围：按 baseVertex 起始校验（仅最小顶点），原生归零 + 属性偏移仿真（ADR-0038）', () => {
     const { fake, gpu, target, group, pipeline, indexBuffer } = setupIndexed();
     // 24 字节 = 3 个顶点（stride 8）；baseVertex=2 需 (2+1-1)*8+8=24 合法；baseVertex=3 越界。
     const vertexBuffer = gpu.createBuffer({ size: 24, usage: ['vertex'] });
@@ -1427,15 +1438,20 @@ describe('G4b-2a — drawIndexed 契约与原生调用（ADR-0019，fake WebGPU�
     pass.setIndexBuffer(indexBuffer, 'uint16', 0);
 
     pass.drawIndexed(2, 1, 0, 2, 0);
-    expect(passCallsFor(fake, pass, 'drawIndexed').at(-1)?.args).toEqual([2, 1, 0, 2, 0]);
+    expect(passCallsFor(fake, pass, 'drawIndexed').at(-1)?.args).toEqual([2, 1, 0, 0, 0]);
     expectEngineError(() => pass.drawIndexed(2, 1, 0, 3, 0), 'INVALID_ARGUMENT');
     // baseVertex=0, indexCount=3, firstInstance=2：vertex step 只按 baseVertex 校验。
     pass.drawIndexed(3, 2, 0, 0, 2);
-    expect(passCallsFor(fake, pass, 'drawIndexed').at(-1)?.args).toEqual([3, 2, 0, 0, 2]);
-    // 没有额外 setVertexBuffer 调用（无 GL 指针偏移仿真）。
+    expect(passCallsFor(fake, pass, 'drawIndexed').at(-1)?.args).toEqual([3, 2, 0, 0, 0]);
+    // 每次成功 draw 都重绑顶点缓冲以应用偏移仿真（与 WebGL2 applyVertexInputs 对齐）。
+    // setVertexBuffer() 仅登记句柄，native setVertexBuffer 在 draw 时发出；越界那次不发。
+    // 第 1 次 draw(baseVertex=2)：vertex-step offset += 2*8=16；
+    // 第 2 次 draw(baseVertex=0, firstInstance=2)：vertex-step 不受 firstInstance 影响，offset=0。
     const setNative = passCallsFor(fake, pass, 'setVertexBuffer');
     expect(setNative).toHaveLength(2);
-    expect(setNative[1]?.args).toEqual([0, fake.createdOf('buffer').at(-1)?.handle, 0]);
+    const vbHandle = fake.createdOf('buffer').at(-1)?.handle;
+    expect(setNative[0]?.args).toEqual([0, vbHandle, 16]);
+    expect(setNative[1]?.args).toEqual([0, vbHandle, 0]);
     encoder.endPass();
     gpu.abortFrame(encoder);
   });
@@ -1684,5 +1700,64 @@ describe('G4b-2a — draw 时 BindGroup 解析 / 目标 resize 重建 / 资源�
     encoder.endPass();
     gpu.submit(encoder);
     gpu.present();
+  });
+});
+
+describe('ADR-0038 — builtin 双后端一致性（vertex_index / instance_index 不含偏移）', () => {
+  test('相同 drawIndexed 参数下，WebGPU 属性缓冲偏移仿真与 WebGL2 同公式：offset + baseVertex*stride / offset + firstInstance*stride', () => {
+    const { fake, gpu } = setup();
+    const target = gpu.createRenderTarget({ width: 16, height: 16, colorFormat: 'RGBA8' });
+    const layout = gpu.createBindGroupLayout({ entries: [] });
+    const group = gpu.createBindGroup({ layout, entries: [] });
+    // 与 tests/webgl2-draw.test.ts:822 的仿真用例同构：vertex-step stride 16、instance-step stride 8。
+    const pipeline = createPipeline(gpu, {
+      bindGroupLayouts: [layout],
+      vertexBuffers: [
+        { slot: 0, arrayStride: 16, stepMode: 'vertex', attributes: [{ format: 'float32x4', offset: 0, shaderLocation: 0 }] },
+        { slot: 1, arrayStride: 8, stepMode: 'instance', attributes: [{ format: 'float32x2', offset: 0, shaderLocation: 1 }] },
+      ],
+    });
+    const vertexBuffer = gpu.createBuffer({ size: 256, usage: ['vertex'] });
+    const instanceBuffer = gpu.createBuffer({ size: 256, usage: ['vertex'] });
+    const indexBuffer = gpu.createBuffer({ size: 32, usage: ['index'] });
+    const encoder = gpu.beginFrame();
+    const pass = encoder.beginPass({ targets: [target.id] });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.setVertexBuffer(0, vertexBuffer, 4);
+    pass.setVertexBuffer(1, instanceBuffer, 8);
+    pass.setIndexBuffer(indexBuffer, 'uint16', 0);
+
+    // WebGL2 参考（webgl2-draw.test.ts:852-857）：vertex-step offset 4 + 3*16 = 52；
+    // instance-step offset 8 + 2*8 = 24。WebGPU 以 setVertexBuffer 的 offset 表达同一结果。
+    pass.drawIndexed(3, 2, 0, 3, 2);
+    const vb = passCallsFor(fake, pass, 'setVertexBuffer');
+    expect(vb.map((c) => c.args)).toEqual([
+      [0, expect.anything(), 52],
+      [1, expect.anything(), 24],
+    ]);
+    // 原生 drawIndexed 的 baseVertex / firstInstance 归零 → shader builtin 在两后端都不含偏移。
+    expect(passCallsFor(fake, pass, 'drawIndexed').at(-1)?.args).toEqual([3, 2, 0, 0, 0]);
+    encoder.endPass();
+    gpu.abortFrame(encoder);
+  });
+
+  test('非索引 draw 的 firstVertex 保留原生（契约：vertex_index = firstVertex + i），firstInstance 仍归零仿真', () => {
+    const { fake, gpu } = setup();
+    const target = gpu.createRenderTarget({ width: 16, height: 16, colorFormat: 'RGBA8' });
+    const layout = gpu.createBindGroupLayout({ entries: [] });
+    const group = gpu.createBindGroup({ layout, entries: [] });
+    const pipeline = createPipeline(gpu, { bindGroupLayouts: [layout] }); // 默认 stride 8, vertex-step
+    const vertexBuffer = gpu.createBuffer({ size: 256, usage: ['vertex'] });
+    const encoder = gpu.beginFrame();
+    const pass = encoder.beginPass({ targets: [target.id] });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.setVertexBuffer(0, vertexBuffer, 0);
+    pass.draw(3, 1, 5, 7);
+    // firstVertex=5 原样传给原生（builtin vertex_index = 5+i，跨后端一致）；firstInstance=7 归零。
+    expect(passCallsFor(fake, pass, 'draw').at(-1)?.args).toEqual([3, 1, 5, 0]);
+    encoder.endPass();
+    gpu.abortFrame(encoder);
   });
 });

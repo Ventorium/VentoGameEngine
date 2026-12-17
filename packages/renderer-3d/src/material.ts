@@ -171,6 +171,31 @@ function writeMat4LE(view: DataView, offsetBytes: number, m: Mat4): void {
 }
 
 /**
+ * 翻转 view-projection 矩阵的 clip.y 行（列主序 m[1], m[5], m[9], m[13]）。
+ *
+ * mesh-lit 相机的投影遵循 WebGPU NDC（y=+1 为屏幕顶部，见 math3d.mat4Perspective）。
+ * naga 为 GLSL ES 3.00 生成 `gl_Position.yz = (-y, z*2-w)`，会把 y 翻转并把 z 从
+ * [0,1] 重映射到 GL 的 [-1,1]。因此：
+ * - WGSL 变体（原生 WebGPU）：viewProjection 原样写入，y=+1 顶部正确；
+ * - GLSL 变体（WebGL2，经 naga 翻转）：必须先翻转 clip.y 行，抵消 naga 的 y 翻转，
+ *   否则 3D 场景上下镜像；同时翻转恢复被 y 翻转反转的三角形绕序，使后端固定的
+ *   frontFace(CCW) 与 cullMode='back' 正确（否则正面被当背面剔除）。
+ *
+ * 返回新数组，不修改相机矩阵；与 @ventogame/renderer-2d 的 flipClipY 对称，只是
+ * 施加的变体相反（2D 相机输出 GL 约定故翻 WGSL，3D 相机输出 WebGPU 约定故翻 GLSL）。
+ */
+export function flipClipYRow(matrix: Mat4): Mat4 {
+  assertMat4(matrix, 'flipClipYRow.matrix');
+  const out = new Float32Array(16);
+  for (let i = 0; i < 16; i += 1) out[i] = matrix[i]!;
+  out[1] = -out[1]!;
+  out[5] = -out[5]!;
+  out[9] = -out[9]!;
+  out[13] = -out[13]!;
+  return out;
+}
+
+/**
  * 打包 SceneGlobals UBO（128 字节，显式小端 float32）。
  * `lightDirection` 内部归一化（零向量抛 `INVALID_ARGUMENT`）。
  */

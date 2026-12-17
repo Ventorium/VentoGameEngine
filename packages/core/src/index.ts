@@ -29,6 +29,8 @@ export { REWARD_DAY_MS, RewardGuard } from './reward-guard';
 export type {
   ConsumeGrantOptions,
   IssueTokenOptions,
+  ReceiptVerificationContext,
+  ReceiptVerifier,
   RewardCheckAllowed,
   RewardCheckCap,
   RewardCheckDenied,

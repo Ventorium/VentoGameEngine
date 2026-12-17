@@ -14,6 +14,7 @@ import {
   EngineError,
   REWARD_DAY_MS,
   RewardGuard,
+  type ReceiptVerificationContext,
   type RewardCheckDenied,
   type RewardPolicy,
 } from '../packages/core/src/index';
@@ -553,8 +554,10 @@ describe('RewardGuard 幂等 token 与发放', () => {
   });
 
   test('高价值奖励：server-verification-required 拒绝未服务端校验的发放', () => {
+    // 红线 19：验签端口由持有服务端密钥的上层注入；仅认特定 receipt。
     const guard = new RewardGuard({
       now: () => 100,
+      verifyReceipt: ({ receipt }) => receipt === 'server-receipt-1',
       placements: {
         high: { grantPolicy: { policy: 'server-verification-required' } },
         low: { grantPolicy: { policy: 'client-acknowledged' } },
@@ -613,6 +616,73 @@ describe('RewardGuard 幂等 token 与发放', () => {
     // 低价值点位仍允许 client-only
     const lowToken = guard.issueToken('low').token;
     expect(guard.grant('low', lowToken, { verification: 'client-only' }).status).toBe('granted');
+  });
+
+  test('红线 19：server-verified 不可客户端自证——未注入验签端口一律 fail closed', () => {
+    const noVerifier = new RewardGuard({
+      now: () => 100,
+      placements: { high: { grantPolicy: { policy: 'server-verification-required' } } },
+    });
+    const token = noVerifier.issueToken('high').token;
+    const err = captureError(() =>
+      noVerifier.grant('high', token, { verification: 'server-verified', receipt: 'any-nonempty-string' }),
+    );
+    expect(err.code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(err.details).toMatchObject({ path: 'options.verifyReceipt' });
+    expect(noVerifier.getStats('high').grantedTokens).toBe(0);
+
+    // 低价值点位也不能靠自报 server-verified + 任意 receipt 绕过验签端口
+    const low = new RewardGuard({ now: () => 100, placements: { low: {} } });
+    const lowToken = low.issueToken('low').token;
+    const lowErr = captureError(() =>
+      low.grant('low', lowToken, { verification: 'server-verified', receipt: 'forged' }),
+    );
+    expect(lowErr.code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(low.getStats('low').grantedTokens).toBe(0);
+  });
+
+  test('红线 19：验签失败 / 抛错不消费 token，验签通过才可发放', () => {
+    let mode: 'accept' | 'reject' | 'throw' = 'reject';
+    const seen: ReceiptVerificationContext[] = [];
+    const guard = new RewardGuard({
+      now: () => 100,
+      verifyReceipt: (ctx) => {
+        seen.push(ctx);
+        if (mode === 'throw') throw new Error('verifier down');
+        return mode === 'accept';
+      },
+      placements: { high: { grantPolicy: { policy: 'server-verification-required' } } },
+    });
+
+    const token = guard.issueToken('high').token;
+    const bad = captureError(() =>
+      guard.grant('high', token, { verification: 'server-verified', receipt: 'bad', payload: { coins: 5 } }),
+    );
+    expect(bad.code).toBe('CAPABILITY_UNAVAILABLE');
+    expect(bad.details).toMatchObject({ path: 'grant.receipt' });
+    expect(guard.getStats('high').grantedTokens).toBe(0);
+    // 验签上下文绑定 token / placement / payload，供上层防重放与串位
+    expect(seen[0]).toMatchObject({ receipt: 'bad', token, placementId: 'high', payload: { coins: 5 } });
+
+    mode = 'throw';
+    const thrown = captureError(() =>
+      guard.grant('high', token, { verification: 'server-verified', receipt: 'x' }),
+    );
+    expect(thrown.code).toBe('INTERNAL');
+    expect(guard.getStats('high').grantedTokens).toBe(0);
+
+    mode = 'accept';
+    expect(
+      guard.grant('high', token, { verification: 'server-verified', receipt: 'valid' }).status,
+    ).toBe('granted');
+    expect(guard.getStats('high').grantedTokens).toBe(1);
+  });
+
+  test('options.verifyReceipt 非函数 → INVALID_ARGUMENT', () => {
+    expectInvalid(
+      () => new RewardGuard({ verifyReceipt: 'yes' as never }),
+      'verifyReceipt',
+    );
   });
 
   test('未注入时钟时 grant / consumeGrant 需要 now 参数', () => {

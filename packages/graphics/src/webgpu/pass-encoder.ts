@@ -11,8 +11,10 @@
  * - PassEncoder：setPipeline / setBindGroup / setVertexBuffer / setIndexBuffer /
  *   setViewport / setScissorRect / draw / drawIndexed，校验与 Null / WebGL2 同一契约；
  * - draw 时按句柄解析 BindGroup（条目存活校验；目标 resize 后重建 native bind group）；
- * - `baseVertex` / `firstInstance` / `firstIndex` 原样传给 WebGPU 原生 drawIndexed
- *   （WebGPU 原生支持，无需 GL 的属性指针偏移仿真）。
+ * - `firstIndex` 原样传给原生 drawIndexed；`baseVertex` / `firstInstance` 归零传原生，
+ *   改为对 vertex-step / instance-step 属性做指针偏移仿真（ADR-0019 §6 / ADR-0038）：
+ *   使 shader 的 vertex_index / instance_index builtin 在 WebGPU 与 WebGL2 双后端一致
+ *   （均不含 baseVertex，instance_index 从 0 起），WebGPU 原生 builtin 不加偏移。
  *
  * 本模块不持有设备资源表；资源查找、目标附件、命令编码器创建通过 `WebGPUFrameHost`
  * 注入，由 `WebGPUDevice` 实现。
@@ -562,9 +564,12 @@ class WebGPUConcretePassEncoder implements PassEncoder {
 
     this.host.assertTargetAlive(this.primaryTargetId);
     this.bindNativeBindGroups(nativeGroups);
-    this.bindNativeVertexBuffers(vertexInputs);
+    // ADR-0019 §6：instance_index 契约是从 0 起（不含 firstInstance）。WebGPU 原生 draw
+    // 会把 firstInstance 加进 builtin，故归零 + 对 instance-step 属性做指针偏移仿真，
+    // 与 WebGL2 一致。firstVertex 保留原生（契约：非索引 vertex_index = firstVertex + i）。
+    this.bindNativeVertexBuffers(vertexInputs, false, 0, firstInstance);
     invokeNativeVoid('RenderPassEncoder.draw', () =>
-      this.nativePass.draw(vertexCount, instanceCount, firstVertex, firstInstance),
+      this.nativePass.draw(vertexCount, instanceCount, firstVertex, 0),
     );
   }
 
@@ -614,7 +619,10 @@ class WebGPUConcretePassEncoder implements PassEncoder {
 
     this.host.assertTargetAlive(this.primaryTargetId);
     this.bindNativeBindGroups(nativeGroups);
-    this.bindNativeVertexBuffers(vertexInputs);
+    // ADR-0019 §6：vertex_index 不含 baseVertex、instance_index 从 0 起。WebGPU 原生
+    // drawIndexed 会把 baseVertex/firstInstance 加进 builtin，故归零 + 指针偏移仿真，
+    // 与 WebGL2 的 applyVertexInputs 语义一致，双后端 builtin 值相同。
+    this.bindNativeVertexBuffers(vertexInputs, true, baseVertex, firstInstance);
     invokeNativeVoid('RenderPassEncoder.setIndexBuffer', () =>
       this.nativePass.setIndexBuffer(
         indexBufferInfo.native,
@@ -622,14 +630,13 @@ class WebGPUConcretePassEncoder implements PassEncoder {
         indexBuffer.offsetBytes,
       ),
     );
-    // WebGPU 原生支持 baseVertex / firstInstance：原样传参，不做指针偏移仿真。
     invokeNativeVoid('RenderPassEncoder.drawIndexed', () =>
       this.nativePass.drawIndexed(
         indexCount,
         instanceCount,
         firstIndex,
-        baseVertex,
-        firstInstance,
+        0,
+        0,
       ),
     );
   }
@@ -763,15 +770,25 @@ class WebGPUConcretePassEncoder implements PassEncoder {
     }
   }
 
-  private bindNativeVertexBuffers(resolved: readonly ResolvedVertexBuffer[]): void {
+  private bindNativeVertexBuffers(
+    resolved: readonly ResolvedVertexBuffer[],
+    indexed: boolean,
+    baseVertex: number,
+    firstInstance: number,
+  ): void {
     for (const item of resolved) {
-      // offset 已在 setVertexBuffer / draw 校验；省略 size 表示缓冲剩余范围。
+      // ADR-0019 §6：以属性指针偏移仿真 baseVertex / firstInstance，使原生 builtin
+      // （vertex_index / instance_index）保持 GLSL ES 3.00 语义，与 WebGL2 双后端一致。
+      // baseVertex 仅作用于索引绘制的 vertex-step 属性；firstInstance 作用于 instance-step。
+      let offset = item.binding.offsetBytes;
+      if (item.layout.stepMode === 'vertex' && indexed) {
+        offset += baseVertex * item.layout.arrayStride;
+      }
+      if (item.layout.stepMode === 'instance') {
+        offset += firstInstance * item.layout.arrayStride;
+      }
       invokeNativeVoid('RenderPassEncoder.setVertexBuffer', () =>
-        this.nativePass.setVertexBuffer(
-          item.layout.slot,
-          item.native,
-          item.binding.offsetBytes,
-        ),
+        this.nativePass.setVertexBuffer(item.layout.slot, item.native, offset),
       );
     }
   }

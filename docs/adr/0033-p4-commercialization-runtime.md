@@ -52,6 +52,11 @@ ADR-0013 把商业化实现推迟到 P4：P0–P3 只有接口/Capability/错误
   - `tests/p4-commercial-acceptance.test.ts` 22 项/650 断言 + Engine AdState/paused/stop 组合与异常隔离；`tests/channel-*` 144 项（含 Mock 与 WeChat 各两套共享契约）；全量测试通过。
   - **证据等级 1**：Mock 渠道 + 假帧调度 + 虚拟时钟 + fake 钩子，非真实浏览器/真实广告 SDK/真机；不包含真实奖励确认 UI/真实音频静音/真实输入硬件。
 
+## 实现修正（2026-12-17）
+
+- `RewardGuard` 的 `server-verified` 分支不再信任调用方自报的 receipt：新增必需注入的 `verifyReceipt(context)` 验签端口；未注入、返回非 `true` 或抛错均 `CAPABILITY_UNAVAILABLE` / `INTERNAL` fail closed，且在任何 token 消费前完成。任意非空字符串不能发放高价值奖励（对齐 AGENTS §19）。
+- `@ventogame/channel-wechat` 激励广告在 `await runRewardedConfirm(...)` 挂起期间可发生 `dispose()`：新增 `generation` 计数，await 后重检 disposed/generation，作废挂起流程，避免继续创建/展示广告并泄漏监听器。
+
 ## 后果与待办
 
 - P4 两条广告验收（点位全部来自 `services/ads.json`；广告期间主循环挂起恢复）在 Headless 集成层面满足；Mock 与 WeChat 适配器通过同一 `runAdsContractSuite`；WeChat 真实 SDK/真机验证、其他渠道（P5）、真实服务端奖励校验、真实音频静音管理器、真实 UI 仍待做。

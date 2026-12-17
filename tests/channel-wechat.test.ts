@@ -1936,4 +1936,36 @@ describe('dispose（清理监听器 / 实例 / 横幅；幂等；之后返回 CH
     expect(sdk.interstitialCreateOptions.length).toBe(createInterstitialCount);
     expect(sdk.bannerCreateOptions.length).toBe(createBannerCount);
   });
+
+  test('confirm 弹窗挂起期间 dispose：恢复后不创建实例、不展示广告（generation 作废）', async () => {
+    const sdk = new FakeWeChatAdSdk();
+    const service = makeService(sdk);
+    const adUnitId = AD_UNIT_IDS['battle.revive']!;
+
+    // confirm 挂起：用一个外部可 resolve 的 promise 模拟长时间等待的用户确认弹窗。
+    let releaseConfirm!: () => void;
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    const pending = service.showRewarded!('battle.revive', {
+      confirm: async () => {
+        await confirmGate;
+        return 'confirmed';
+      },
+    });
+    // 让 showRewarded 跑过初始校验、进入 await confirm
+    await flushMicrotasks();
+    const createdBeforeDispose = sdk.rewardedCreateOptions.length;
+    expect(createdBeforeDispose).toBe(0); // confirm 之前不得创建实例
+
+    // 确认弹窗仍待决时 dispose
+    service.dispose();
+    releaseConfirm();
+    const result = await pending;
+
+    expectServiceErrorCode(result, 'CHANNEL_DISABLED');
+    // dispose + confirm 恢复后，不得再创建广告实例、不得展示
+    expect(sdk.rewardedCreateOptions.length).toBe(createdBeforeDispose);
+    expect(sdk.showCount(adUnitId)).toBe(0);
+  });
 });
