@@ -432,6 +432,35 @@ describe('setTime / setWeather / setLighting / setAtmosphere', () => {
     expect(controller.state.time).toEqual({ hour: 6, minute: 30, day: 2, season: 'autumn' });
   });
 
+  test('mergeTime：空闲立即生效；过渡中只替换目标，不重置进度/版本', () => {
+    const controller = new EnvironmentController({ initial: RAIN_PRESET });
+    const initialVersion = controller.uniformVersion;
+    controller.mergeTime({ hour: 7 });
+    expect(controller.preset.time.hour).toBe(7);
+    expect(controller.preset.time.minute).toBe(30);
+    expect(controller.uniforms.timeOfDay).toBeCloseTo(7.5 / 24, 12);
+    expect(controller.uniformVersion).toBe(initialVersion + 1);
+
+    controller.setLighting('night-blue', { transitionMs: 500 });
+    expect(controller.update(200)).toBe(true);
+    const progressBefore = controller.progress;
+    const versionBefore = controller.uniformVersion;
+    const versions: number[] = [];
+    controller.subscribe((_uniforms, version) => versions.push(version));
+
+    controller.mergeTime({ minute: 15 });
+    expect(controller.preset.time).toEqual({ hour: 7, minute: 15, day: 2, season: 'autumn' });
+    expect(controller.transitioning).toBe(true);
+    expect(controller.progress).toBe(progressBefore);
+    expect(controller.uniformVersion).toBe(versionBefore);
+    expect(versions).toEqual([]);
+
+    expect(controller.update(300)).toBe(true);
+    expect(controller.transitioning).toBe(false);
+    expect(controller.uniforms).toEqual(deriveEnvironmentUniforms(controller.preset));
+    expect(controller.uniforms.timeOfDay).toBeCloseTo(7.25 / 24, 12);
+  });
+
   test('setWeather 局部更新：保留省略字段与 wind 子字段，支持零向量/完整对象', () => {
     const controller = new EnvironmentController({ initial: RAIN_PRESET });
     // 初始 direction [3,4] 归一化 [0.6,0.8]

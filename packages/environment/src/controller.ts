@@ -231,6 +231,40 @@ export class EnvironmentController {
   }
 
   /**
+   * 在当前目标预设上合并时间字段，并更新正在进行的过渡目标而不重置进度。
+   *
+   * 与 `setTime(time, { transitionMs: 0 })` 不同：`mergeTime` 专供时间线按整数分钟推进使用。
+   * 过渡中只替换目标 uniforms，保留 `from` / `elapsedMs` / `durationMs`，因此事件过渡不会
+   * 被下一分钟的时间同步截断；空闲时与 `setTime(..., transitionMs: 0)` 一样立即生效。
+   */
+  mergeTime(time: Partial<EnvironmentTime>): void {
+    if (!isRecord(time)) {
+      fail('time', 'must be an object', 'pass a partial time object { hour?, minute?, day?, season? }');
+    }
+    const mergedTime = mergeTimePatch(this.targetPreset.time, time);
+    const normalized = this.buildCandidate({ time: mergedTime });
+    const targetUniforms = deriveEnvironmentUniforms(normalized);
+    this.targetPreset = normalized;
+
+    const transition = this.transition;
+    if (transition !== null) {
+      this.transition = {
+        from: transition.from,
+        to: targetUniforms,
+        elapsedMs: transition.elapsedMs,
+        durationMs: transition.durationMs,
+      };
+      return;
+    }
+
+    if (!environmentUniformsEqual(this.currentUniforms, targetUniforms)) {
+      this.currentUniforms = targetUniforms;
+      this.version += 1;
+      this.notify();
+    }
+  }
+
+  /**
    * 在当前目标预设上合并天气字段并过渡；`wind` 对象内部同样按字段合并。
    * 省略字段保留当前目标值。
    */

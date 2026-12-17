@@ -765,9 +765,18 @@ async function probeScreenReadback(
     runtime.batch.render(pass, runtime.camera);
     encoder.endPass();
     device.submit(encoder);
+    // Authoritative timing: after submit, before present. This path copies the frame's
+    // registered screen texture and is covered by the validation error scope.
     probe.beforePresent = await attemptScreenReadback(device, runtime.screenTarget.id, reference);
     device.present();
-    probe.afterPresent = await attemptScreenReadback(device, runtime.screenTarget.id, reference);
+    // After present the browser owns the swapchain texture; a second readback here can
+    // race compositing / getCurrentTexture() and produce validation errors or an empty
+    // texture. Record the omission explicitly instead of touching the screen target again.
+    probe.afterPresent = {
+      attempted: false,
+      ok: false,
+      error: 'skipped: screen texture is owned by the browser after present; use canvas.toDataURL as the presentation check',
+    };
   } catch (error) {
     probe.error = errorMessage(error);
   }
@@ -2082,8 +2091,8 @@ async function runPage(): Promise<Record<string, unknown>> {
         screenProbe.beforePresent !== null &&
         screenProbe.afterPresent !== null &&
         (screenProbe.beforePresent.attempted || screenProbe.afterPresent.attempted),
-      'observation: readPixelsAsync(screen) after submit/before present and after present; facts recorded, offscreen + canvas capture are authoritative',
-      { attempted: true, beforePresentRecorded: true, afterPresentRecorded: true, offscreenAuthoritative: true },
+      'observation: readPixelsAsync(screen) after submit/before present; after present is recorded as skipped so the browser-owned swapchain texture is never touched; offscreen + canvas capture are authoritative',
+      { attempted: true, beforePresentRecorded: true, afterPresentRecorded: true, afterPresentReadback: 'skipped', offscreenAuthoritative: true },
       screenProbe,
     );
     if (webgl2Screen !== null && webgpuRtA !== null) {

@@ -59,6 +59,10 @@ P3 要求由 Environment Controller 产出全局环境参数块，供天空、�
   - 截图（可见 canvas 与离屏 `captureScreenshotAsync`）与像素结果 0 差异，`uncapturederror`/device lost/GL error/page error 为空，dispose 清理无错。
 - 说明：地图为单全屏程序化 pass，无场景对象列表，因此 `sceneObjectIterations:0` 是架构事实而非通用场景图性能证明；未实测真实场景数百物体遍历/真实手机 GPU/微信小游戏。
 
+## 实现修正（2026-12-17）
+
+- `EnvironmentTimeline` 整数分钟推进由 `controller.setTime(..., { transitionMs: 0 })` 改为 `controller.mergeTime(...)`：`mergeTime` 在空闲时与立即设置时间等价；过渡中只替换目标 uniforms，保留 `from` / `elapsedMs` / `durationMs`，因此 `transitionMs > 单游戏分钟` 的事件过渡不会被下一分钟的时间同步截断。`setTime` 原有语义不变；这是 P3 核心的兼容性修正，不改变本 ADR 的决策。
+
 ## 限制与后续
 
 - 天气为全屏程序化覆盖层，未实现 GPU 实例化雨雪粒子（遮挡/落点/深度交互）；无阴影/材质系统/后处理。

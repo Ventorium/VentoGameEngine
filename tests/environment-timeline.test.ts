@@ -400,7 +400,7 @@ describe('构造校验与默认值', () => {
 });
 
 describe('时间推进', () => {
-  test('整数分钟粒度：分钟/天变化才 setTime，版本与通知精确递增，season/其他字段保留', () => {
+  test('整数分钟粒度：分钟/天变化才 mergeTime，版本与通知精确递增，season/其他字段保留', () => {
     const controller = new EnvironmentController({
       initial: {
         version: 1,
@@ -447,7 +447,7 @@ describe('时间推进', () => {
     expect(calls).toEqual([2, 3]);
   });
 
-  test('子分钟推进不触碰控制器（版本/通知不变），累计到整分钟才 setTime；tick(0) no-op', () => {
+  test('子分钟推进不触碰控制器（版本/通知不变），累计到整分钟才 mergeTime；tick(0) no-op', () => {
     const controller = new EnvironmentController();
     const timeline = makeTimeline(controller);
     const calls: number[] = [];
@@ -492,7 +492,7 @@ describe('时间推进', () => {
     expect(calls).toEqual([2]);
   });
 
-  test('大 dt 跨多分钟/多天：每次 tick 最多一次 setTime；仅 day 变化且可见 uniforms 同值时版本不增', () => {
+  test('大 dt 跨多分钟/多天：每次 tick 最多一次 mergeTime；仅 day 变化且可见 uniforms 同值时版本不增', () => {
     const controller = new EnvironmentController();
     const timeline = makeTimeline(controller);
     const calls: number[] = [];
@@ -508,7 +508,7 @@ describe('时间推进', () => {
     expect(manyMinutes.events).toEqual([]);
     expect(manyMinutes.uniformVersion).toBe(2);
     expect(controller.preset.time).toEqual({ hour: 4, minute: 40, day: 2, season: 'spring' });
-    expect(calls).toEqual([2]); // 跨越 1000 分钟但仅一次 setTime
+    expect(calls).toEqual([2]); // 跨越 1000 分钟但仅一次 mergeTime
 
     const dayOnlyController = new EnvironmentController();
     const dayOnlyTimeline = makeTimeline(dayOnlyController);
@@ -729,7 +729,7 @@ describe('事件调度', () => {
     expect(trigger.events).toEqual(['morning-rain']);
     expect(trigger.timeChanged).toBe(true);
     expect(trigger.changed).toBe(true);
-    // setTime 一次 + 事件 setPreset 一次（两次可见变化 → 版本 +2）
+    // mergeTime 一次 + 事件 setPreset 一次（两次可见变化 → 版本 +2）
     expect(trigger.uniformVersion).toBe(4);
     expect(controller.uniformVersion).toBe(4);
     expect(calls).toEqual([2, 3, 4]);
@@ -759,7 +759,7 @@ describe('事件调度', () => {
     expect(repeat.events).toEqual(['morning-rain']);
     expect(repeat.changed).toBe(true);
     expect(controller.preset.time).toEqual({ hour: 6, minute: 0, day: 3, season: 'autumn' });
-    // 事件目标与当前可见目标一致（仅时间同步生效）：只 setTime 递增一次版本/通知
+    // 事件目标与当前可见目标一致（仅时间同步生效）：只 mergeTime 递增一次版本/通知
     expect(repeat.uniformVersion).toBe(6);
     expect(calls).toEqual([2, 3, 4, 5, 6]);
   });
@@ -940,7 +940,7 @@ describe('事件调度', () => {
     expect(result.events).toEqual(['snow-noon']);
     expect(result.timeChanged).toBe(true);
     expect(result.changed).toBe(true);
-    expect(result.uniformVersion).toBe(2); // setTime 立即生效 +1；过渡启动本身不递增版本
+    expect(result.uniformVersion).toBe(2); // mergeTime 立即生效 +1；过渡启动本身不递增版本
     expect(controller.transitioning).toBe(true);
     expect(controller.progress).toBe(0);
     expect(controller.preset.weather.type).toBe('snow');
@@ -977,8 +977,44 @@ describe('事件调度', () => {
     expect(immediateController.transitioning).toBe(false);
     expect(immediateController.progress).toBe(1);
     expect(immediateController.preset.atmosphere.fog).toBe(0.4);
-    expect(immediateController.uniformVersion).toBe(3); // setTime +1，setPreset 立即 +1
+    expect(immediateController.uniformVersion).toBe(3); // mergeTime +1，setPreset 立即 +1
     expect(immediate.uniformVersion).toBe(3);
+  });
+
+  test('事件过渡跨下一分钟 tick 不被截断：mergeTime 保留进度并收敛到含新时间的目标', () => {
+    const controller = new EnvironmentController({
+      initial: { version: 1, id: 'cross-tick', time: { hour: 11, minute: 59, day: 1 } },
+    });
+    const timeline = makeTimeline(controller, [
+      {
+        id: 'snow-noon',
+        atTimeOfDay: 0.5,
+        transitionMs: 500,
+        action: { weather: { type: 'snow', intensity: 0.8 }, lighting: 'night-blue' },
+      },
+    ]);
+
+    const first = timeline.tick(1); // 11:59 → 12:00，事件启动过渡
+    expect(first.events).toEqual(['snow-noon']);
+    expect(controller.transitioning).toBe(true);
+    expect(controller.progress).toBe(0);
+
+    expect(controller.update(200)).toBe(true);
+    const progressBefore = controller.progress;
+    expect(progressBefore).toBeCloseTo(0.4, 12);
+
+    const second = timeline.tick(1); // 12:00 → 12:01，分钟推进不得取消事件过渡
+    expect(second.timeChanged).toBe(true);
+    expect(second.events).toEqual([]);
+    expect(controller.transitioning).toBe(true);
+    expect(controller.progress).toBeCloseTo(progressBefore, 12);
+    expect(controller.preset.time).toEqual({ hour: 12, minute: 1, day: 1, season: 'spring' });
+    expect(controller.preset.weather.type).toBe('snow');
+
+    expect(controller.update(300)).toBe(true);
+    expect(controller.transitioning).toBe(false);
+    expect(controller.uniforms).toEqual(deriveEnvironmentUniforms(controller.preset));
+    expect(controller.uniforms.timeOfDay).toBeCloseTo((12 * 60 + 1) / 1440, 12);
   });
 
   test('事件触发但目标可见状态无变化：events 记录且 changed:true，控制器版本/通知不变', () => {

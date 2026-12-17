@@ -6,7 +6,8 @@
  * - 内部以浮点游戏分钟累计避免逐帧取整漂移；`EnvironmentController` 只接受整数
  *   `hour` / `minute`，因此仅在整数分钟（或 day）变化时调用一次 `controller.setTime`；
  * - 事件按 `(oldTotalMinutes, newTotalMinutes]` 区间扫描，按绝对时间与计划下标顺序触发，
- *   每次触发对目标预设做一次局部合并后调用 `controller.setPreset`（保持原子过渡）。
+ *   每次触发对目标预设做一次局部合并后调用 `controller.setPreset`（保持原子过渡）；
+ * - 整数分钟推进使用 `controller.mergeTime`，只更新目标时间/过渡目标，不重置事件过渡进度。
  */
 
 import { EngineError, isEngineError } from '@ventogame/core';
@@ -686,7 +687,7 @@ export class EnvironmentTimeline {
    * - `deltaMs` 必须有限且非负，否则 `INVALID_ARGUMENT`；
    * - `deltaMs === 0` 或暂停时立即返回 no-op（`changed: false`，不触碰控制器）；
    * - 单次推进跨越 > 366 天或触发 > 1000 个事件时抛 `INVALID_ARGUMENT`，且不修改任何状态；
-   * - 整数 day/hour/minute 变化时调用一次 `controller.setTime(..., { transitionMs: 0 })`；
+   * - 整数 day/hour/minute 变化时调用一次 `controller.mergeTime(...)`，不截断进行中的事件过渡；
    * - 事件按时间顺序对目标预设做局部合并并调用 `controller.setPreset(..., { transitionMs })`。
    */
   tick(deltaMs: number): EnvironmentTimelineTickResult {
@@ -742,10 +743,11 @@ export class EnvironmentTimeline {
     }
 
     if (timeChanged) {
-      this.controllerRef.setTime(
-        { hour: newClock.hour, minute: newClock.minute, day: newClock.day },
-        { transitionMs: 0 },
-      );
+      this.controllerRef.mergeTime({
+        hour: newClock.hour,
+        minute: newClock.minute,
+        day: newClock.day,
+      });
     }
     for (const item of pending) {
       this.controllerRef.setPreset(item.preset, { transitionMs: item.event.transitionMs });

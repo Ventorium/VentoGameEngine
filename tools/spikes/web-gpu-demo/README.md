@@ -178,7 +178,7 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 | golden | `golden.rt-sampled-webgpu-vs-webgl2` | `compareRgbaImages(webgpu rtB, webgl2 rtB, { tolerance: 0 })`：多 Pass 采样 RenderTarget `colorTexture` 逐字节相等 |
 | golden | `golden.rt-sampling-identity` | 每个后端内部 `rtB`（全屏采样 `rtA.colorTexture`）与 `rtA` 逐字节相等（1:1 采样恒等） |
 | golden | `golden.hashes` | 四张图像 `hashRgbaImage` 全部一致 / 跨后端一致；hash 相同且 0 mismatch |
-| readback | `readback.screen-probe` | **观察项**：`submit` 后 `present` 前 / 后调用 `readPixelsAsync(screenTarget.id)` 均尝试并记录结果（不要求相等；证明时机语义与 provider 行为） |
+| readback | `readback.screen-probe` | **观察项**：仅在 `submit` 后、`present` 前调用 `readPixelsAsync(screenTarget.id)`；`present` 后的读回显式记为 skipped（浏览器接管 swapchain 纹理，避免与合成竞态/validation error），离屏读回与 `canvas.toDataURL` 才是权威检查 |
 | pixels | `pixels.webgl2-screen-vs-offscreen` | WebGL2 隐藏 canvas 屏幕目标 `readPixels` 与 `rtA` 逐字节相等（当屏幕读回可用时） |
 | cleanup | `cleanup.resources` | 两个 batch dispose、显式 destroy 纹理/目标/屏幕目标、`rawDevice.destroy()`、`canvas.unconfigure()`，无 destroy 抛错、无 GL error |
 | diagnostics | `diagnostics.uncaptured-errors` | 真实 `GPUDevice.addEventListener('uncapturederror')` 运行期间无错误 |
@@ -210,6 +210,7 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 驱动 / 页面结果：
 
 - `ok: true`，`exitCode: 0`；页面 checks **26/26 pass**（原有 23 项 + 新增 3 项 mipmap）；
+  2026-12-17 收窄 screen probe 后本机连续 3 次复跑均为 26/26、退出码 0、失败项为空；
 - adapter：`{ vendor: "apple", architecture: "metal-3", device: "", description: "",
   isFallbackAdapter: false }`；`preferredCanvasFormat: "bgra8unorm"`；显式
   `configure({ format: "rgba8unorm", alphaMode: "opaque", usage: 17 })` 成功；
@@ -317,7 +318,9 @@ ADR-0026 并同步 ADR-0022 / 07-graphics-abstraction 文档）：
 - `getPreferredCanvasFormat()` 返回 `bgra8unorm`，显式 `configure rgba8unorm` 可用，管道
   target `RGBA8` 映射 `rgba8unorm` 后像素通道正确（未验证 BGRA8 管线路径）；
 - `readPixelsAsync(screen)` 在 submit 后、present 前与刚提交内容一致；present 后引擎清空
-  `screenFrameTexture` 缓存，provider 返回新纹理（本次读到 hash `447a682c1fda3e80`）；
+  `screenFrameTexture` 缓存，浏览器接管 swapchain 纹理。早期版本在 present 后再读一次曾出现
+  一次 `GPUValidationError` + `canvas-presentation` 全画面不一致的独立复核结果，因此现在只记录
+  after-present 为 skipped，不再读取该纹理；`canvas.toDataURL` 在重新渲染一帧后单独验证呈现结果。
 - 真实设备支持 `pushErrorScope/popErrorScope`，但引擎 `caps.errorScope` 仍按 L0 profile 报告
   false（页面直接使用原生设备做错误作用域）；
 - `captureScreenshotAsync` 的 PNG 编码器输出 230,663 bytes（包含大量未压缩 deflate 数据），
@@ -325,8 +328,9 @@ ADR-0026 并同步 ADR-0022 / 07-graphics-abstraction 文档）：
 
 ## 未覆盖范围 / 证据等级声明
 
-本 spike 的证据等级是 **2（本机 headless Chrome 真实 WebGPU + WebGL2）**。以下**未覆盖**，
-不能据此宣称通过：
+本 spike 的证据等级是 **2（本机 headless Chrome 真实 WebGPU + WebGL2）**。历史记录中的
+“26/26”是本机多次运行的通过结果，不是跨驱动或真机稳定性承诺；present 后读回探针已改成
+skipped，需在后续多次重跑中确认。以下**未覆盖**，不能据此宣称通过：
 
 - 微信小游戏 WebGPU（`wx.getGPU()`）：需微信 ≥ 8.0.79 / 基础库 ≥ 3.17.3 / Android ≥ 10.0，
   仅 Android；**无 MRT、无异步管线编译、无 `importExternalTexture`、无 `timestampWrites`、
