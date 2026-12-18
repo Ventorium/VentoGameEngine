@@ -250,8 +250,12 @@ adapter `apple / metal-3`（`vendor: apple`, `architecture: metal-3`），
   两后端 hash 均为 `77be7c916fa74929`，每帧 `drawCalls:2`。
 - `advanced.mesh3d-front-face-and-depth`：中心像素 `[255,13,13,255]`，证明 GLSL 变体 flip clip.y
   后正面未被剔除，近处盒体覆盖地面。
-- `advanced.builtin-dual-backend-pixels`：3 实例 × 6 索引四边形在两后端逐像素一致，hash 均为
-  `314e018b0613ecb4`，`mismatchPixels:0`。
+- `advanced.builtin-dual-backend-pixels`：3 实例 × 6 索引四边形以非零
+  `firstIndex=2 / baseVertex=4 / firstInstance=2` 绘制，顶点/索引/实例缓冲前均带前缀数据
+  （前缀顶点在裁剪空间外、前缀实例 marker=1.0）；两后端逐像素一致，hash 均为
+  `8b919e7f280adfe4`，`mismatchPixels:0`，蓝色通道实测 `64 / 128 / 191` 证明 instance-step
+  属性缓冲按 `firstInstance` 偏移且未漏偏移。
 - `advanced.builtin-instance-index` / `advanced.builtin-vertex-index`：三列绿色通道实测
-  `0 / 128 / 255`，红色通道随 `vertex_index` 插值（列中心约 85–99），证明 builtin 契约
-  （`vertex_index` 不含 `baseVertex`、`instance_index` 从 0 起）在真实驱动上成立。
+  `0 / 128 / 255`，红色通道随 `vertex_index` 插值（列中心实测 `99 / 85 / 95`，均在 40–190），
+  证明 builtin 契约（`vertex_index` 不含 `baseVertex`、`instance_index` 从 0 起）在真实驱动
+  上成立；旧的「原生直接透传 baseVertex/firstInstance」实现会得到越界的红/绿通道而失败。

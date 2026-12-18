@@ -265,8 +265,23 @@ function makePage(): Record<string, unknown> {
     },
     mipmap: makeMipmap(),
     advanced: {
-      mesh3d: { comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 } },
-      builtinProbe: { comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 } },
+      mesh3d: {
+        webgpu: { hash: '77be7c916fa74929', drawCalls: 2 },
+        webgl2: { hash: '77be7c916fa74929', drawCalls: 2 },
+        comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 },
+        center: [255, 13, 13, 255],
+      },
+      builtinProbe: {
+        comparison: { passed: true, mismatchPixels: 0, maxChannelDelta: 0 },
+        webgpu: '8b919e7f280adfe4',
+        webgl2: '8b919e7f280adfe4',
+        draw: { firstIndex: 2, baseVertex: 4, firstInstance: 2 },
+        columns: [
+          [99, 0, 64, 255],
+          [85, 128, 128, 255],
+          [95, 255, 191, 255],
+        ],
+      },
     },
     screenshot: {
       bytes: 230663,
@@ -440,6 +455,14 @@ describe('web-gpu-demo 静态契约 — 无手写 GLSL / WGSL / 运行时转译 
     expect(main).toContain('__VENTO_MESH_LIT_WGSL__');
     expect(main).toContain('__VENTO_BUILTIN_PROBE_WGSL__');
     expect(main).toContain('runAdvancedSuites');
+    const advancedSuites = read(join(EXAMPLE_DIR, 'advanced-suites.ts'));
+    expect(advancedSuites).toContain('firstIndex: 2');
+    expect(advancedSuites).toContain('baseVertex: 4');
+    expect(advancedSuites).toContain('firstInstance: 2');
+    expect(advancedSuites).toContain("stepMode: 'instance'");
+    expect(advancedSuites).toContain('PROBE_INSTANCE_PREFIX');
+    const builtinProbeWgsl = read(join(REPO_ROOT, 'assets', 'shaders', 'builtin-probe.wgsl'));
+    expect(builtinProbeWgsl).toContain('@location(1) instanceMarker');
 
     expect(run).toContain('__VENTO_SPRITE_WGSL__');
     expect(run).toContain('__VENTO_SPRITE_SHADER__');
@@ -968,6 +991,31 @@ describe('web-gpu-demo — validateWebGPU2DDemoResult 正负例', () => {
     expectInvalidPage((page) => {
       delete page['mipmap'];
     }, '.page.mipmap must be an object');
+  });
+
+  test('页面结果负例：advanced 3D/builtin 双后端证据与零偏移回退', () => {
+    expectInvalidPage((page) => {
+      record(record(record(page['advanced'])['builtinProbe'])['comparison'])['passed'] = false;
+    }, 'advanced.builtinProbe.comparison.passed must be true');
+    expectInvalidPage((page) => {
+      record(record(page['advanced'])['mesh3d'])['comparison'] = {
+        passed: true,
+        mismatchPixels: 3,
+        maxChannelDelta: 0,
+      };
+    }, 'advanced.mesh3d.comparison.mismatchPixels must be 0');
+    expectInvalidPage((page) => {
+      record(record(record(page['advanced'])['builtinProbe'])['draw'])['baseVertex'] = 0;
+    }, 'builtinProbe.draw.baseVertex must be a positive integer');
+    expectInvalidPage((page) => {
+      record(record(record(page['advanced'])['builtinProbe'])['draw'])['firstInstance'] = 0;
+    }, 'builtinProbe.draw.firstInstance must be a positive integer');
+    expectInvalidPage((page) => {
+      record(record(page['advanced'])['builtinProbe'])['webgl2'] = 'different';
+    }, 'webgpu/webgl2 hashes must be equal');
+    expectInvalidPage((page) => {
+      delete page['advanced'];
+    }, '.page.advanced must be an object');
   });
 });
 

@@ -212,6 +212,8 @@ bun run tools/spikes/web-gpu-demo/check-json.ts
 - `ok: true`，`exitCode: 0`；页面 checks **31/31 pass**（原有 26 项 + 新增 5 项 3D/builtin）；
   2026-12-17 收窄 screen probe 后本机连续 3 次复跑均为 26/26（加入 3D/builtin 前）、退出码 0、失败项为空；
   同日加入 3D/builtin 套件后本机复跑 31/31、退出码 0、失败项为空；
+  随后 builtin 探针强化为非零 `firstIndex=2 / baseVertex=4 / firstInstance=2` + 带前缀顶点/实例/索引缓冲
+  （两后端 hash `8b919e7f280adfe4`，红/绿/蓝通道 `99/85/95`、`0/128/255`、`64/128/191`），复跑仍 31/31、退出码 0；
 - adapter：`{ vendor: "apple", architecture: "metal-3", device: "", description: "",
   isFallbackAdapter: false }`；`preferredCanvasFormat: "bgra8unorm"`；显式
   `configure({ format: "rgba8unorm", alphaMode: "opaque", usage: 17 })` 成功；

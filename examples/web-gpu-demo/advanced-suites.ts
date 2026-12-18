@@ -215,9 +215,33 @@ async function renderMeshLit(
   return { image, drawCalls };
 }
 
+/** 探针绘制参数：非零偏移，用于覆盖原生 builtin 归零 + 顶点/实例缓冲偏移仿真。 */
+const PROBE_DRAW = {
+  indexCount: 6,
+  instanceCount: 3,
+  firstIndex: 2,
+  baseVertex: 4,
+  firstInstance: 2,
+} as const;
+
+/** 真实实例的蓝色通道标记（instance-step 属性）；前缀实例故意使用默认 1.0 以便检出漏偏移。 */
+const PROBE_INSTANCE_MARKERS = [0.25, 0.5, 0.75] as const;
+const PROBE_INSTANCE_PREFIX = [1, 1] as const;
+const PROBE_VERTEX_PREFIX_COUNT = PROBE_DRAW.baseVertex;
+/** 索引缓冲前缀：若实现错误忽略 firstIndex，会读到这些无效索引而非真实四边形。 */
+const PROBE_INDEX_PREFIX = [7, 7] as const;
+const PROBE_INDICES = [0, 1, 2, 0, 2, 3] as const;
+
 /**
- * builtin 像素探针：3 实例 × 4 顶点四边形；instance_index 控制 x 位置与绿色通道，
- * vertex_index 控制红色通道。GLSL 变体用 y 反向顶点缓冲抵消构建期 GLSL 的固定 clip.y 翻转。
+ * builtin 像素探针：3 实例 × 4 顶点四边形。
+ *
+ * 顶点/索引/实例缓冲都带有前缀数据，绘制使用非零 firstIndex / baseVertex / firstInstance：
+ * - instance_index 控制 x 位置与绿色通道；
+ * - vertex_index 控制红色通道；
+ * - @location(1) 逐实例属性（来自带 firstInstance 前缀的 instance-step 缓冲）控制蓝色通道。
+ * 旧的「原生直接透传 baseVertex/firstInstance」实现会得到错误的 builtin 值（红色/绿色越界），
+ * 而只归零但不偏移属性缓冲的实现会读错前缀数据（几何消失或蓝色错误），都会被本探针抓到。
+ * GLSL 变体用 y 反向顶点缓冲抵消构建期 GLSL 的固定 clip.y 翻转。
  */
 async function renderBuiltinProbe(
   device: GraphicsDevice,
@@ -235,21 +259,37 @@ async function renderBuiltinProbe(
     height: SIZE,
     colorFormat: 'RGBA8',
   });
-  const positions = backend === 'webgpu'
+  const quadPositions = backend === 'webgpu'
     ? [-0.28, -0.28, 0.28, -0.28, 0.28, 0.28, -0.28, 0.28]
     : [-0.28, 0.28, 0.28, 0.28, 0.28, -0.28, -0.28, -0.28];
+  // 前缀顶点放在裁剪空间外：若 baseVertex 归零但未偏移顶点缓冲，四边形不会出现。
+  const positions = [
+    ...Array.from({ length: PROBE_VERTEX_PREFIX_COUNT * 2 }, () => -4),
+    ...quadPositions,
+  ];
   const vertexBuffer = device.createBuffer({
     label: `builtin-probe:${backend}:vertices`,
     size: positions.length * 4,
     usage: ['vertex'],
   });
   device.writeBuffer(vertexBuffer, new Float32Array(positions));
+
+  const instanceMarkers = [...PROBE_INSTANCE_PREFIX, ...PROBE_INSTANCE_MARKERS];
+  const instanceBuffer = device.createBuffer({
+    label: `builtin-probe:${backend}:instances`,
+    size: instanceMarkers.length * 4,
+    usage: ['vertex'],
+  });
+  device.writeBuffer(instanceBuffer, new Float32Array(instanceMarkers));
+
+  const indices = [...PROBE_INDEX_PREFIX, ...PROBE_INDICES];
   const indexBuffer = device.createBuffer({
     label: `builtin-probe:${backend}:indices`,
-    size: 6 * 2,
+    size: indices.length * 2,
     usage: ['index'],
   });
-  device.writeBuffer(indexBuffer, new Uint16Array([0, 1, 2, 0, 2, 3]));
+  device.writeBuffer(indexBuffer, new Uint16Array(indices));
+
   const pipeline = device.createRenderPipeline({
     label: `builtin-probe:${backend}`,
     vertexShader,
@@ -262,6 +302,12 @@ async function renderBuiltinProbe(
         arrayStride: 8,
         attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }],
       },
+      {
+        slot: 1,
+        arrayStride: 4,
+        stepMode: 'instance',
+        attributes: [{ shaderLocation: 1, offset: 0, format: 'float32' }],
+      },
     ],
   });
   let image: ReadPixelsResult;
@@ -270,8 +316,15 @@ async function renderBuiltinProbe(
     const pass = encoder.beginPass({ targets: [target.id], clearColor: CLEAR_COLOR });
     pass.setPipeline(pipeline);
     pass.setVertexBuffer(0, vertexBuffer);
+    pass.setVertexBuffer(1, instanceBuffer);
     pass.setIndexBuffer(indexBuffer, 'uint16');
-    pass.drawIndexed(6, 3, 0, 0, 0);
+    pass.drawIndexed(
+      PROBE_DRAW.indexCount,
+      PROBE_DRAW.instanceCount,
+      PROBE_DRAW.firstIndex,
+      PROBE_DRAW.baseVertex,
+      PROBE_DRAW.firstInstance,
+    );
     encoder.endPass();
     device.submit(encoder);
     device.present();
@@ -282,6 +335,7 @@ async function renderBuiltinProbe(
     target.destroy();
     device.destroy(pipeline);
     device.destroy(vertexBuffer);
+    device.destroy(instanceBuffer);
     device.destroy(indexBuffer);
     device.destroy(vertexShader);
     device.destroy(fragmentShader);
@@ -336,29 +390,40 @@ export async function runAdvancedSuites(
     const glBuiltin = await renderBuiltinProbe(glDevice, 'webgl2', assets);
     const builtinCompare = compareRgbaImages(gpuBuiltin, glBuiltin, { tolerance: TOLERANCE });
     const columns = [36, 80, 124].map((x) => pixel(gpuBuiltin, x, SIZE / 2));
+    const markerBlue = PROBE_INSTANCE_MARKERS.map((value) => Math.round(value * 255));
+    const markersMatch =
+      columns.length === markerBlue.length &&
+      columns.every((column, index) => close(column[2], markerBlue[index]!, 16));
     info['builtinProbe'] = {
       webgpu: hashRgbaImage(gpuBuiltin),
       webgl2: hashRgbaImage(glBuiltin),
       comparison: builtinCompare,
+      draw: { ...PROBE_DRAW },
       columns,
+      expected: { green: [0, 128, 255], blue: markerBlue },
     };
     push(
       'advanced.builtin-dual-backend-pixels',
-      '真实 WebGPU/WebGL2 上 vertex_index / instance_index 像素输出逐点一致（ADR-0019 §6 / ADR-0038）',
-      builtinCompare.passed,
-      { passed: true, mismatchPixels: 0 },
-      { passed: builtinCompare.passed, mismatchPixels: builtinCompare.mismatchPixels, maxChannelDelta: builtinCompare.maxChannelDelta },
+      '真实 WebGPU/WebGL2 以非零 firstIndex=2 / baseVertex=4 / firstInstance=2 绘制带前缀缓冲的探针：vertex_index / instance_index / 顶点与实例缓冲偏移像素输出逐点一致（ADR-0019 §6 / ADR-0038）',
+      builtinCompare.passed && markersMatch,
+      { passed: true, mismatchPixels: 0, blue: markerBlue },
+      {
+        passed: builtinCompare.passed,
+        mismatchPixels: builtinCompare.mismatchPixels,
+        maxChannelDelta: builtinCompare.maxChannelDelta,
+        blue: columns.map((column) => column[2]),
+      },
     );
     push(
       'advanced.builtin-instance-index',
-      'instance_index 从 0 起驱动三列绿色通道：0 / 128 / 255（±16）',
+      '非零 firstInstance=2 下 instance_index 仍从 0 起驱动三列绿色通道：0 / 128 / 255（±16）',
       close(columns[0]![1], 0, 16) && close(columns[1]![1], 128, 16) && close(columns[2]![1], 255, 16),
       { green: [0, 128, 255], tolerance: 16 },
       { green: columns.map((column) => column[1]) },
     );
     push(
       'advanced.builtin-vertex-index',
-      'vertex_index 为四顶点索引 0..3，列内插值红色通道自上而下递增',
+      '非零 baseVertex=4 下 vertex_index 仍为四顶点索引 0..3，列内插值红色通道自上而下递增（旧原生直传会得到 >1 钳制到 255）',
       columns[0]![0] > 40 && columns[0]![0] < 190,
       { centerRed: '40 < r < 190 (interpolated from vertex_index 0..3)' },
       { centerRed: columns[0]![0] },

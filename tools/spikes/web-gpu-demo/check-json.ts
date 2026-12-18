@@ -486,6 +486,73 @@ function validatePixels(value: unknown, prefix: string, requirePassed: boolean, 
   }
 }
 
+function validateAdvanced(value: unknown, prefix: string, requirePassed: boolean, errors: string[]): void {
+  if (!isRecord(value)) {
+    errors.push(`${prefix} must be an object`);
+    return;
+  }
+  for (const key of ['mesh3d', 'builtinProbe']) {
+    const entry = value[key];
+    if (!isRecord(entry)) {
+      errors.push(`${prefix}.${key} must be an object`);
+      continue;
+    }
+    const comparison = entry['comparison'];
+    if (!isRecord(comparison)) {
+      errors.push(`${prefix}.${key}.comparison must be an object`);
+      continue;
+    }
+    if (typeof comparison['passed'] !== 'boolean') {
+      errors.push(`${prefix}.${key}.comparison.passed must be boolean`);
+    }
+    if (!isNonNegativeInteger(comparison['mismatchPixels'])) {
+      errors.push(`${prefix}.${key}.comparison.mismatchPixels must be a non-negative integer`);
+    }
+    if (!(comparison['maxChannelDelta'] === null || isNonNegativeInteger(comparison['maxChannelDelta']))) {
+      errors.push(`${prefix}.${key}.comparison.maxChannelDelta must be null or a non-negative integer`);
+    }
+    if (requirePassed) {
+      if (comparison['passed'] !== true) {
+        errors.push(`${prefix}.${key}.comparison.passed must be true when ok is true`);
+      }
+      if (comparison['mismatchPixels'] !== 0) {
+        errors.push(`${prefix}.${key}.comparison.mismatchPixels must be 0 when ok is true`);
+      }
+      if (comparison['maxChannelDelta'] !== 0) {
+        errors.push(`${prefix}.${key}.comparison.maxChannelDelta must be 0 when ok is true`);
+      }
+    }
+  }
+  if (!requirePassed) return;
+  const builtin = value['builtinProbe'];
+  if (!isRecord(builtin)) return;
+  if (
+    !isNonEmptyString(builtin['webgpu']) ||
+    !isNonEmptyString(builtin['webgl2']) ||
+    builtin['webgpu'] !== builtin['webgl2']
+  ) {
+    errors.push(`${prefix}.builtinProbe webgpu/webgl2 hashes must be equal non-empty strings when ok is true`);
+  }
+  const draw = builtin['draw'];
+  if (!isRecord(draw)) {
+    errors.push(`${prefix}.builtinProbe.draw must be an object when ok is true`);
+  } else {
+    for (const field of ['firstIndex', 'baseVertex', 'firstInstance']) {
+      if (!isPositiveInteger(draw[field])) {
+        errors.push(`${prefix}.builtinProbe.draw.${field} must be a positive integer when ok is true (non-zero offset probe)`);
+      }
+    }
+  }
+  const columns = builtin['columns'];
+  if (
+    !Array.isArray(columns) ||
+    columns.length !== 3 ||
+    columns.some((column) => !isRgbaTuple(column))
+  ) {
+    errors.push(`${prefix}.builtinProbe.columns must be 3 RGBA tuples when ok is true`);
+  }
+}
+
 function validateDiagnostics(value: unknown, prefix: string, requirePassed: boolean, errors: string[]): void {
   if (!isRecord(value)) {
     errors.push(`${prefix} must be an object`);
@@ -678,6 +745,10 @@ export function validateWebGPU2DDemoResult(value: unknown): ValidationResult {
   if (value['mipmap'] !== undefined || ok) {
     if (!isRecord(value['mipmap'])) errors.push('.page.mipmap must be an object');
     else validateMipmap(value['mipmap'], '.page.mipmap', ok, errors);
+  }
+  if (value['advanced'] !== undefined || ok) {
+    if (!isRecord(value['advanced'])) errors.push('.page.advanced must be an object');
+    else validateAdvanced(value['advanced'], '.page.advanced', ok, errors);
   }
   if (value['diagnostics'] !== undefined || ok) {
     if (!isRecord(value['diagnostics'])) errors.push('.page.diagnostics must be an object');
