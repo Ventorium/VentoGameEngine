@@ -50,7 +50,7 @@
 ### 负面 / 约束（证据等级）
 
 - 等级 1 证据：fake GL + 真实 naga GLSL/meta 的 UBO 字节断言、绕序 det 推导；fake WebGPU + fake GL 的属性偏移断言。
-- **2026-12-17 已补等级 2 证据**：`assets/shaders/builtin-probe.wgsl`（WGSL 唯一事实来源）+ `examples/web-gpu-demo/advanced-suites.ts` + `tools/spikes/web-gpu-demo/run.ts` 在真实 headless Chrome WebGPU+WebGL2 上跑 5 项新检查：3D 与 builtin 两套 160×160 图像分别 `mismatchPixels:0`/`maxChannelDelta:0`，hash 两后端相同；3D 中心像素 `[255,13,13,255]` 证明正面/深度正确，builtin 三列绿色通道 `0/128/255` 证明 `instance_index` 从 0 起。仍不等于其他驱动或真机。
+- **2026-12-17 已补等级 2 证据**：`assets/shaders/builtin-probe.wgsl`（WGSL 唯一事实来源）+ `examples/web-gpu-demo/advanced-suites.ts` + `tools/spikes/web-gpu-demo/run.ts` 在真实 headless Chrome WebGPU+WebGL2 上跑 5 项新检查：3D 与 builtin 两套 160×160 图像分别 `mismatchPixels:0`/`maxChannelDelta:0`，hash 两后端相同（3D `77be7c916fa74929`，builtin `8b919e7f280adfe4`）；3D 中心像素 `[255,13,13,255]` 证明正面/深度正确；builtin 探针以非零 `firstIndex=2 / baseVertex=4 / firstInstance=2` 绘制带前缀顶点/索引/实例缓冲的 3 实例四边形，绿色通道 `0/128/255` 证明 `instance_index` 从 0 起，红色通道列中心 `99/85/95` 证明 `vertex_index` 不含 `baseVertex`，蓝色通道 `64/128/191` 证明 instance-step 属性缓冲按 `firstInstance` 偏移；原生直传或漏偏移的实现都会像素失败。仍不等于其他驱动或真机。
 - WebGPU 放弃原生 `baseVertex`/`firstInstance` 的参数直传，改为每次 draw 重绑顶点缓冲以应用偏移，理论上增加 draw-time 的 `setVertexBuffer` 调用；性能影响未实测，不得据"应该更快/更慢"下结论。
 
 ## 实现状态

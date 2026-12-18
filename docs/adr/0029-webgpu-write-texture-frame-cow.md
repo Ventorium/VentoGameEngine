@@ -27,4 +27,4 @@ WebGPU 的 `queue.writeTexture` 是队列时间线操作：同一帧内对同一
 
 - 实际写过 mip0 的普通纹理长期保留一份完整 mip0 CPU shadow；`mipmaps:true` 且发生生成后部分写入时额外保留生成时快照；显式 `mipLevel > 0` 写入保留小块记录直到下次完整 mip0 生成。当前无 shadow 内存预算/分块池优化。
 - 未采用 GPU `copyTextureToTexture`/staging 重放；RenderTarget 颜色纹理帧内已使用后的 COW 明确拒绝，未静默降级。
-- 证据等级 1：`tests/webgpu-texture-cow.test.ts` 21 项 fake WebGPU 覆盖核心语义、mipmap、绑定重建、失败回滚、abort/销毁；真实 WebGPU Demo 回归 26/26、golden 0 差异/hash `9551f4fcf4fb7280`，但尚未在真实驱动上新增同帧多次 `writeTexture` 的像素对比用例；R8/RG8/RGBA16F COW 仅 fake 覆盖。
+- 证据等级 1：`tests/webgpu-texture-cow.test.ts` 21 项 fake WebGPU 覆盖核心语义、mipmap、绑定重建、失败回滚、abort/销毁；真实 WebGPU Demo 回归 26/26（当时；当前 31/31）、golden 0 差异/hash `9551f4fcf4fb7280`，但尚未在真实驱动上新增同帧多次 `writeTexture` 的像素对比用例；R8/RG8/RGBA16F COW 仅 fake 覆盖。

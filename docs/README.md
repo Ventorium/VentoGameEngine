@@ -2,7 +2,7 @@
 
 > 文档版本：0.30.0 ｜ 更新日期：2026-12-16
 > 本目录是 VentoGame 的**架构事实来源**。代码与文档冲突时，先修文档或明确指出冲突。
-> 当前进度：**P0 已收口；P1–P6 主体已落地，真机验收与部分 L1+/P6 剩余项待做**。P1：WebGL2/WebGPU L0 双后端、2D 渲染/输入、Browser/WebGPU raw context、真实双后端 Demo 与 golden 0 差异（本机 headless Chrome；WebGPU Demo 31/31（含 5 项 3D/builtin 真实双后端像素检查，screen probe 已收窄为 present 前读回），不等于真机稳定性）；P2：资源核心/编译/远程包/上传适配器与 30 轮场景切换验收；P3：环境系统核心/渲染/音频与真实双后端 36/36；P4：RPG/商业化/文字/瓦片/动画与 41/41 视觉 Demo；P5：微信与 Android WebView 适配器、打包器、可选 WASM（等级 1/容器等级 0，真机未验证）；P6：3D 基础，ADR-0038 修正 3D 跨后端坐标/剔除与 builtin 语义，真实 headless Chrome 双后端像素 0 差异（其他驱动/真机未验证）。详见 [roadmap.md](roadmap.md)。
+> 当前进度：**P0 已收口；P1–P6 主体已落地，真机验收与部分 L1+/P6 剩余项待做**。P1：WebGL2/WebGPU L0 双后端、2D 渲染/输入、Browser/WebGPU raw context、真实双后端 Demo 与 golden 0 差异（本机 headless Chrome；WebGPU Demo 31/31（含 5 项 3D/builtin 真实双后端像素检查，builtin 以非零 firstIndex/baseVertex/firstInstance 覆盖属性缓冲偏移；screen probe 已收窄为 present 前读回），不等于真机稳定性）；P2：资源核心/编译/远程包/上传适配器与 30 轮场景切换验收；P3：环境系统核心/渲染/音频与真实双后端 36/36；P4：RPG/商业化/文字/瓦片/动画与 41/41 视觉 Demo；P5：微信与 Android WebView 适配器、打包器、可选 WASM（等级 1/容器等级 0，真机未验证）；P6：3D 基础，ADR-0038 修正 3D 跨后端坐标/剔除与 builtin 语义，真实 headless Chrome 双后端像素 0 差异（其他驱动/真机未验证）。详见 [roadmap.md](roadmap.md)。
 
 ## 优先级原则
 

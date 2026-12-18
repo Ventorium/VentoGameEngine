@@ -54,7 +54,7 @@
 
 - 新增 `assets/shaders/mipmap-blit.wgsl`（WGSL 唯一来源；`vs_main`/`fs_main`；`@builtin(vertex_index)` 全屏三角形；绑定 `@group(0) @binding(0)` 源纹理、`@binding(1)` 采样器；`textureSampleLevel(..., 0.0)`；UV 公式保证源/目标 texel 对应、不镜像不翻转；推导见资产注释）。
 - 生成模块 `packages/graphics/src/webgpu/mipmap-blit-wgsl.ts`（`MIPMAP_BLIT_WGSL`，由 `bun run tools/build-engine-shaders.ts --emit-mipmap-blit-module` 从资产生成；`tests/mipmap-blit-wgsl.test.ts` 验证逐字节同步、naga 31.0.1 编译通过、静态边界）。naga 构建链已将 `mipmap-blit.wgsl` 编译生成 GLSL/meta（构建产物验证；运行时仅 WebGPU 使用 WGSL）。
-- 2026-12-16：**mipmap 生成已接入 `WebGPUResources.writeTexture`**（见 `packages/graphics/src/webgpu/mipmap-blit.ts`、`tests/webgpu-mipmaps.test.ts` 32 项）：`mipmaps:true` 原生 usage 自动附加 `RENDER_ATTACHMENT | TEXTURE_BINDING`；完整 mip0 上传后懒创建/缓存 blit pipeline（按格式缓存）、每级单层 view/bind group、独立 command encoder 多 render pass `draw(3,1,0,0)`、一次 finish+submit；失败包装 `INTERNAL` 保留 stage/cause 且不缓存失败对象；子区域/非 mip0/`mipmaps:false` 不触发生成；`web-gpu-demo` 真实 headless Chrome raw mipmap 验证（4×4 RGBA8、mipLevelCount 3）mip1 四像素 `[32,0,0,255]/[96,64,0,255]/[160,128,64,255]/[224,192,128,255]`、mip2 `[128,96,48,255]` 全部 0 误差、不镜像、无 validation/uncaptured error（checks 26/26，golden hash 仍 `9551f4fcf4fb7280`）。真实驱动仅验证 RGBA8 raw 路径；R8/RG8/RGBA16F 与真实引擎采样链路由 fake 覆盖；`writeTexture` 帧内 COW 仍未实现。
+- 2026-12-16：**mipmap 生成已接入 `WebGPUResources.writeTexture`**（见 `packages/graphics/src/webgpu/mipmap-blit.ts`、`tests/webgpu-mipmaps.test.ts` 32 项）：`mipmaps:true` 原生 usage 自动附加 `RENDER_ATTACHMENT | TEXTURE_BINDING`；完整 mip0 上传后懒创建/缓存 blit pipeline（按格式缓存）、每级单层 view/bind group、独立 command encoder 多 render pass `draw(3,1,0,0)`、一次 finish+submit；失败包装 `INTERNAL` 保留 stage/cause 且不缓存失败对象；子区域/非 mip0/`mipmaps:false` 不触发生成；`web-gpu-demo` 真实 headless Chrome raw mipmap 验证（4×4 RGBA8、mipLevelCount 3）mip1 四像素 `[32,0,0,255]/[96,64,0,255]/[160,128,64,255]/[224,192,128,255]`、mip2 `[128,96,48,255]` 全部 0 误差、不镜像、无 validation/uncaptured error（当时 checks 26/26；后续加入 3D/builtin 检查后当前为 31/31，golden hash 仍 `9551f4fcf4fb7280`）。真实驱动仅验证 RGBA8 raw 路径；R8/RG8/RGBA16F 与真实引擎采样链路由 fake 覆盖；`writeTexture` 帧内 COW 仍未实现。
 
 ### 7. 屏幕目标回读时序（真实 WebGPU 实测）
 
@@ -71,7 +71,7 @@
 
 ### 正面
 
-- `tools/spikes/web-gpu-demo` 在真实 headless Chrome 159（Apple Metal）上通过 **23/23 checks**；WebGL2 与 WebGPU 逐像素对比（`compareRgbaImages`，`tolerance: 0`）：`rt-a-scene.webgpu-vs-webgl2` 与多 Pass `rt-b-sampled.webgpu-vs-webgl2` 均 `passed:true`、`mismatchPixels:0`、`maxChannelDelta:0`，hash `9551f4fcf4fb7280`；同页 WebGL2 既有 Demo 回归 27/27；`captureScreenshotAsync` PNG 与离屏像素 0 差异；`canvas.toDataURL` 与渲染结果 0 差异；无 uncaptured/GL 错误。证据等级 2（本机 headless 浏览器），不等于微信/Android/iOS/真机。
+- `tools/spikes/web-gpu-demo` 在真实 headless Chrome 159（Apple Metal）上当前通过 **31/31 checks**（初版 23/23；后续加入 mipmap 与 3D/builtin 检查）；WebGL2 与 WebGPU 逐像素对比（`compareRgbaImages`，`tolerance: 0`）：`rt-a-scene.webgpu-vs-webgl2` 与多 Pass `rt-b-sampled.webgpu-vs-webgl2` 均 `passed:true`、`mismatchPixels:0`、`maxChannelDelta:0`，hash `9551f4fcf4fb7280`；同页 WebGL2 既有 Demo 回归 27/27；`captureScreenshotAsync` PNG 与离屏像素 0 差异；`canvas.toDataURL` 与渲染结果 0 差异；无 uncaptured/GL 错误。证据等级 2（本机 headless 浏览器），不等于微信/Android/iOS/真机。
 - 跨后端约定有可复现的单测与用例（`tests/renderer-2d-sprite-batch-wgsl.test.ts`、`tests/webgpu-*.test.ts`、`tests/web-gpu-demo-spike.test.ts`）。
 
 ### 负面 / 约束

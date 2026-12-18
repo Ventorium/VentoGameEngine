@@ -183,8 +183,12 @@ const KNOWN_ARTIFACT_NAMES: ReadonlySet<string> = new Set([
 /**
  * 先写 staging 目录，再逐文件原子 rename 到输出目录。
  *
- * 保证：读方不会看到半写文件；上一次构建的已知产物不会残留；其它用户文件不删除。
+ * 保证：单个产物文件不会半写；上一次构建的已知产物不会残留；其它用户文件不删除；
  * rename 失败时尽力把已备份的旧文件恢复，最后清理 staging。
+ *
+ * 限制：这是**逐文件原子切换**，不是目录级崩溃原子。进程若在多次 rename 之间崩溃，
+ * 输出目录可能处于新旧产物混合状态（POSIX 无跨文件原子事务）；需要跨文件一致时
+ * 应由上层写入单一版本目录并原子切换指针，当前 CLI 不声称该保证。
  */
 async function writeArtifacts(outDir: string, artifacts: Readonly<Record<string, string>>): Promise<readonly string[]> {
   const names = Object.keys(artifacts).sort(compareStrings);
