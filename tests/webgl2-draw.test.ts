@@ -1109,6 +1109,79 @@ describe('WebGL2 G2c — draw 时绑定解析', () => {
     device.present();
   });
 
+  test('同一纹理在 vertex/fragment 使用不同 sampler：两个 unit 绑定同一纹理与各自 sampler', () => {
+    const { gl, device } = makeDevice();
+    const layout = createLayout(device, [
+      { binding: 0, visibility: ['vertex', 'fragment'], kind: 'texture' },
+      { binding: 1, visibility: ['vertex'], kind: 'sampler' },
+      { binding: 2, visibility: ['fragment'], kind: 'sampler' },
+    ]);
+    const pipeline = makePipeline(device, {
+      bindGroupLayouts: [layout],
+      vertexMeta: {
+        uniformBlocks: [],
+        textures: [
+          {
+            kind: 'sampled-texture',
+            glslName: '_group_0_binding_0_vs',
+            texture: { group: 0, binding: 0, name: 'albedo' },
+            sampler: { group: 0, binding: 1, name: 'sampA' },
+          },
+        ],
+      },
+      fragmentMeta: {
+        uniformBlocks: [],
+        textures: [
+          {
+            kind: 'sampled-texture',
+            glslName: '_group_0_binding_0_fs',
+            texture: { group: 0, binding: 0, name: 'albedo' },
+            sampler: { group: 0, binding: 2, name: 'sampB' },
+          },
+        ],
+      },
+    });
+    const markTexture = gl.createdHandles.length;
+    const texture = device.createTexture({ width: 2, height: 2, format: 'RGBA8' });
+    const [textureGL] = createdSince(gl, markTexture, 'texture');
+    const markSampler = gl.createdHandles.length;
+    const samplerA = device.createSampler({});
+    const samplerB = device.createSampler({});
+    const [samplerAGL, samplerBGL] = createdSince(gl, markSampler, 'sampler');
+    const group = createGroup(device, {
+      layout,
+      entries: [
+        { binding: 0, texture },
+        { binding: 1, sampler: samplerA },
+        { binding: 2, sampler: samplerB },
+      ],
+    });
+
+    const frame = device.beginFrame();
+    const pass = frame.beginPass({ targets: [device.getScreenRenderTarget().id] });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    gl.clearCalls();
+    pass.draw(3);
+
+    expect(callsOf(gl, 'activeTexture').map((call) => call.args[0])).toEqual([
+      TEXTURE0,
+      TEXTURE0 + 1,
+    ]);
+    expect(callsOf(gl, 'bindTexture')).toEqual([
+      { method: 'bindTexture', args: [TEXTURE_2D, textureGL] },
+      { method: 'bindTexture', args: [TEXTURE_2D, textureGL] },
+    ]);
+    expect(callsOf(gl, 'bindSampler')).toEqual([
+      { method: 'bindSampler', args: [0, samplerAGL] },
+      { method: 'bindSampler', args: [1, samplerBGL] },
+    ]);
+
+    frame.endPass();
+    device.submit(frame);
+    device.present();
+  });
+
   test('RenderTarget colorTexture 绑定：resize 后使用新 GL 纹理（无需重建 BindGroup），destroy 后 draw 报 NOT_FOUND', () => {
     const { gl, device } = makeDevice();
     const layout = createLayout(device, [

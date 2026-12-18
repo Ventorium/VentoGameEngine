@@ -333,7 +333,8 @@ interface BufferViewInfo {
 }
 
 interface AccessorInfo {
-  readonly bufferIndex: number;
+  /** null 表示 glTF accessor 省略 bufferView：数据按规范零初始化。 */
+  readonly bufferIndex: number | null;
   readonly absoluteOffset: number;
   readonly stride: number;
   readonly componentType: number;
@@ -491,26 +492,6 @@ function readAccessorInfo(
   if (accessor['sparse'] !== undefined) {
     unsupported(`${accessorPath}.sparse`, 'sparse accessor');
   }
-  const bufferViewIndex = asNonNegativeInteger(
-    accessor['bufferView'],
-    `${accessorPath}.bufferView`,
-    ACCESSOR_HINT,
-  );
-  if (bufferViewIndex >= context.bufferViews.length) {
-    invalid(
-      `${accessorPath}.bufferView`,
-      `索引 ${bufferViewIndex} 越界（bufferViews 数量 ${context.bufferViews.length}）`,
-      ACCESSOR_HINT,
-    );
-  }
-  const view = context.bufferViews[bufferViewIndex]!;
-  if (disallowByteStride && view.byteStride !== undefined) {
-    invalid(
-      `${path}`,
-      '索引 accessor 引用的 bufferView 不得声明 byteStride（glTF 2.0）',
-      hint,
-    );
-  }
   const componentType = asNonNegativeInteger(
     accessor['componentType'],
     `${accessorPath}.componentType`,
@@ -553,6 +534,48 @@ function readAccessorInfo(
       : asNonNegativeInteger(accessor['byteOffset'], `${accessorPath}.byteOffset`, ACCESSOR_HINT);
   const componentSize = accessorComponentSize(componentType);
   const elementSize = componentSize * componentCount;
+
+  // glTF 2.0：bufferView 可省略，此时 accessor 数据按零初始化（sparse 已在上面拒绝）。
+  if (accessor['bufferView'] === undefined) {
+    if (byteOffset !== 0) {
+      invalid(
+        `${accessorPath}.byteOffset`,
+        '省略 bufferView 时 byteOffset 必须为 0（零初始化 accessor）',
+        ACCESSOR_HINT,
+      );
+    }
+    return {
+      bufferIndex: null,
+      absoluteOffset: 0,
+      stride: elementSize,
+      componentType,
+      componentCount,
+      count,
+      elementSize,
+      bufferViewByteLength: 0,
+    };
+  }
+
+  const bufferViewIndex = asNonNegativeInteger(
+    accessor['bufferView'],
+    `${accessorPath}.bufferView`,
+    ACCESSOR_HINT,
+  );
+  if (bufferViewIndex >= context.bufferViews.length) {
+    invalid(
+      `${accessorPath}.bufferView`,
+      `索引 ${bufferViewIndex} 越界（bufferViews 数量 ${context.bufferViews.length}）`,
+      ACCESSOR_HINT,
+    );
+  }
+  const view = context.bufferViews[bufferViewIndex]!;
+  if (disallowByteStride && view.byteStride !== undefined) {
+    invalid(
+      `${path}`,
+      '索引 accessor 引用的 bufferView 不得声明 byteStride（glTF 2.0）',
+      hint,
+    );
+  }
   const stride = view.byteStride ?? elementSize;
   if (stride < elementSize) {
     invalid(
@@ -613,13 +636,14 @@ function readFloatAttribute(
     expectedCount,
     `attributes.${attributeName} 仅支持 FLOAT (5126) ${expectedType} accessor`,
   );
+  const out = new Float32Array(info.count * info.componentCount);
+  if (info.bufferIndex === null) return out;
   const buffer = context.buffers[info.bufferIndex]!;
   const view = new DataView(
     buffer.bytes.buffer,
     buffer.bytes.byteOffset,
     buffer.bytes.byteLength,
   );
-  const out = new Float32Array(info.count * info.componentCount);
   for (let i = 0; i < info.count; i += 1) {
     const base = info.absoluteOffset + i * info.stride;
     for (let c = 0; c < info.componentCount; c += 1) {
@@ -660,14 +684,15 @@ function readIndexAccessor(
       hint,
     );
   }
+  const use32 = info.componentType === COMPONENT_UNSIGNED_INT;
+  const out = use32 ? new Uint32Array(info.count) : new Uint16Array(info.count);
+  if (info.bufferIndex === null) return out;
   const buffer = context.buffers[info.bufferIndex]!;
   const view = new DataView(
     buffer.bytes.buffer,
     buffer.bytes.byteOffset,
     buffer.bytes.byteLength,
   );
-  const use32 = info.componentType === COMPONENT_UNSIGNED_INT;
-  const out = use32 ? new Uint32Array(info.count) : new Uint16Array(info.count);
   for (let i = 0; i < info.count; i += 1) {
     const offset = info.absoluteOffset + i * info.stride;
     let value: number;

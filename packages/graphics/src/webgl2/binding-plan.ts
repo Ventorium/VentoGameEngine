@@ -10,8 +10,10 @@
  *   vertex / fragment 共用时映射到同一点；校验 `maxUniformBufferBindings`、
  *   `maxVertexUniformBlocks`、`maxFragmentUniformBlocks` 与 `maxUniformBlockSize`
  *   （块大小来自 `UNIFORM_BLOCK_DATA_SIZE` 查询，必须显式提供）；
- * - 每个唯一的 `(group, binding)` 纹理条目分配一个 texture unit；对应的 sampler entry
- *   绑定到同一 unit；校验每阶段 `maxTextureImageUnits` 与合计
+ * - 纹理条目按唯一的 `(group, binding)` + sampler 绑定位置分配 texture unit；同一纹理
+ *   同一 sampler 跨阶段共用同一 unit；同一纹理在 vertex / fragment 使用不同 sampler 时
+ *   各自分配独立 texture unit（WebGL2 每个 unit 只有一个 sampler 状态；draw 时两个 unit
+ *   都绑定同一纹理对象，分别绑定各自 sampler）；校验每阶段 `maxTextureImageUnits` 与合计
  *   `maxCombinedTextureImageUnits`；
  * - meta 的 `group` 必须落在 `bindGroupLayouts` 的槽位内，binding 必须由对应 layout 声明，
  *   且 layout 的 `visibility` 必须覆盖使用该条目的 stage；layout 中未被 shader 引用的额外
@@ -79,7 +81,11 @@ export interface PlannedTexture {
   readonly glslNames: Readonly<Partial<Record<RenderStage, string>>>;
   /** 对应的 sampler entry 位置（若有）。 */
   readonly sampler: ShaderBindingLocation | undefined;
-  /** 分配到 GL texture unit（0 起连续分配）；sampler 绑定到同一 unit。 */
+  /**
+   * 分配到 GL texture unit（0 起连续分配）；sampler 绑定到同一 unit。
+   * 同一 `(group, binding)` 纹理在不同阶段使用不同 sampler 时会生成多条计划，
+   * 各条目共享同一纹理位置，但持有独立 textureUnit / sampler / stages。
+   */
   readonly textureUnit: number;
   readonly stages: readonly RenderStage[];
 }
@@ -218,6 +224,13 @@ interface MutableBlock {
   readonly stages: Set<RenderStage>;
 }
 
+interface TextureLocationState {
+  readonly kind: ShaderTextureBindingKind;
+  wgslName: string | undefined;
+  /** 每个 stage 已关联的计划条目键（同一 stage 不允许同一纹理位置出现两次）。 */
+  readonly stageEntryKeys: Map<RenderStage, string>;
+}
+
 interface MutableTexture {
   readonly group: number;
   readonly binding: number;
@@ -226,8 +239,8 @@ interface MutableTexture {
   readonly glslNames: Partial<Record<RenderStage, string>>;
   /** WGSL 源级纹理变量名（meta 提供时用于识别跨阶段同一资源）。 */
   wgslName: string | undefined;
-  sampler: ShaderBindingLocation | undefined;
-  /** 对应 sampler 的 WGSL 源级变量名（用于识别跨阶段同名采样器）。 */
+  readonly sampler: ShaderBindingLocation | undefined;
+  /** 对应 sampler 的 WGSL 源级变量名（同一 sampler 位置跨阶段必须同名）。 */
   samplerName: string | undefined;
   readonly textureUnit: number;
   readonly stages: Set<RenderStage>;
@@ -242,6 +255,7 @@ interface MutableTexture {
 export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2BindingPlan {
   const blocks = new Map<string, MutableBlock>();
   const textures = new Map<string, MutableTexture>();
+  const textureLocations = new Map<string, TextureLocationState>();
   let nextBindingPoint = 0;
   let nextTextureUnit = 0;
 
@@ -351,12 +365,19 @@ export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2Bin
         }
       }
 
-      const key = bindingPlanKey(texture.texture.group, texture.texture.binding);
-      const existing = textures.get(key);
-      if (existing !== undefined) {
-        if (existing.kind !== texture.kind) {
+      const locationKey = bindingPlanKey(texture.texture.group, texture.texture.binding);
+      let locationState = textureLocations.get(locationKey);
+      if (locationState === undefined) {
+        locationState = {
+          kind: texture.kind,
+          wgslName: texture.texture.name,
+          stageEntryKeys: new Map(),
+        };
+        textureLocations.set(locationKey, locationState);
+      } else {
+        if (locationState.kind !== texture.kind) {
           invalid(
-            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段的纹理 kind 不一致（"${existing.kind}" 与 "${texture.kind}"）`,
+            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段的纹理 kind 不一致（"${locationState.kind}" 与 "${texture.kind}"）`,
             '同一个 @group/@binding 必须在所有阶段指向同一种纹理/sampler 类型',
           );
         }
@@ -364,65 +385,68 @@ export function buildWebGL2BindingPlan(input: WebGL2BindingPlanInput): WebGL2Bin
         // glslName；能确认 WGSL 源级纹理名不同时才判定为不同资源。
         const textureName = texture.texture.name;
         if (
-          existing.wgslName !== undefined &&
+          locationState.wgslName !== undefined &&
           textureName !== undefined &&
-          existing.wgslName !== textureName
+          locationState.wgslName !== textureName
         ) {
           invalid(
-            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段映射到不同的 WGSL 纹理（"${existing.wgslName}" 与 "${textureName}"）`,
+            `(group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段映射到不同的 WGSL 纹理（"${locationState.wgslName}" 与 "${textureName}"）`,
             '同一个 @group/@binding 必须在所有阶段的 meta 中指向同一个资源',
           );
         }
-        if (existing.glslNames[stage] !== undefined) {
+        if (locationState.wgslName === undefined && textureName !== undefined) {
+          locationState.wgslName = textureName;
+        }
+      }
+      if (locationState.stageEntryKeys.has(stage)) {
+        invalid(
+          `texture (group ${texture.texture.group}, binding ${texture.texture.binding}) 在 ${stage} 阶段重复出现`,
+          '同一 stage 内一个 @group/@binding 只能对应一个 WGSL 资源',
+        );
+      }
+
+      // 同纹理同 sampler 绑定位置可跨阶段合并到同一 texture unit；不同 sampler 位置必须
+      // 拆成独立 unit（WebGL2 每个 unit 只有一个 sampler 状态），draw 时两个 unit 绑定同一
+      // 纹理对象并各自绑定 sampler。
+      const samplerKey =
+        texture.sampler === undefined
+          ? 'none'
+          : bindingPlanKey(texture.sampler.group, texture.sampler.binding);
+      const entryKey = `${locationKey}|sampler:${samplerKey}`;
+      const existing = textures.get(entryKey);
+      if (existing !== undefined) {
+        const samplerName = texture.sampler?.name;
+        if (
+          existing.samplerName !== undefined &&
+          samplerName !== undefined &&
+          existing.samplerName !== samplerName
+        ) {
           invalid(
-            `texture (group ${texture.texture.group}, binding ${texture.texture.binding}) 在 ${stage} 阶段重复出现`,
-            '同一 stage 内一个 @group/@binding 只能对应一个 WGSL 资源',
+            `texture (group ${texture.texture.group}, binding ${texture.texture.binding}) 在同一 sampler 位置 (${samplerKey}) 引用不同的 WGSL sampler（"${existing.samplerName}" 与 "${samplerName}"）`,
+            '同一个 sampler 绑定位置必须在所有阶段指向同一个 WGSL sampler 变量',
           );
         }
-        if (texture.sampler !== undefined) {
-          const samplerName = texture.sampler.name;
-          if (existing.sampler !== undefined) {
-            if (
-              existing.sampler.group !== texture.sampler.group ||
-              existing.sampler.binding !== texture.sampler.binding
-            ) {
-              invalid(
-                `texture (group ${texture.texture.group}, binding ${texture.texture.binding}) 的 sampler 位置在两个阶段不一致（${existing.sampler.group}:${existing.sampler.binding} 与 ${texture.sampler.group}:${texture.sampler.binding}）`,
-                '同一个纹理的 sampler 绑定必须在所有阶段保持一致（WebGL2 每个 texture unit 只有一个 sampler 状态，不能跨阶段使用不同 sampler）',
-              );
-            }
-            if (
-              existing.samplerName !== undefined &&
-              samplerName !== undefined &&
-              existing.samplerName !== samplerName
-            ) {
-              invalid(
-                `texture (group ${texture.texture.group}, binding ${texture.texture.binding}) 在两个阶段引用不同的 WGSL sampler（"${existing.samplerName}" 与 "${samplerName}"）`,
-                '同一个纹理在所有阶段使用同一个 WGSL sampler 变量；需要不同采样参数请拆成不同纹理绑定',
-              );
-            }
-          }
-          if (existing.samplerName === undefined && samplerName !== undefined) {
-            existing.samplerName = samplerName;
-          }
-          existing.sampler = texture.sampler;
+        if (existing.samplerName === undefined && samplerName !== undefined) {
+          existing.samplerName = samplerName;
         }
         existing.glslNames[stage] = texture.glslName;
         existing.stages.add(stage);
+        locationState.stageEntryKeys.set(stage, entryKey);
         continue;
       }
-      textures.set(key, {
+      textures.set(entryKey, {
         group: texture.texture.group,
         binding: texture.texture.binding,
         kind: texture.kind,
         glslName: texture.glslName,
         glslNames: { [stage]: texture.glslName },
-        wgslName: texture.texture.name,
+        wgslName: locationState.wgslName,
         sampler: texture.sampler,
         samplerName: texture.sampler?.name,
         textureUnit: nextTextureUnit,
         stages: new Set([stage]),
       });
+      locationState.stageEntryKeys.set(stage, entryKey);
       nextTextureUnit += 1;
     }
   }

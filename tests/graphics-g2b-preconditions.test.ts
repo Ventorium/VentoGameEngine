@@ -345,7 +345,7 @@ describe('G2b 前置 — BindingPlan 校验与限制', () => {
     );
   });
 
-  test('同一 (group,binding) 跨阶段：允许 naga per-stage glslName，拒绝不同 WGSL 资源 / 不同 sampler', () => {
+  test('同一 (group,binding) 跨阶段：允许 naga per-stage glslName 与不同 sampler（拆独立 unit），拒绝不同 WGSL 资源 / 同位置不同 sampler', () => {
     const mk = (vertex: ShaderBindingMeta, fragment: ShaderBindingMeta) =>
       buildWebGL2BindingPlan({
         layouts: [
@@ -404,16 +404,55 @@ describe('G2b 前置 — BindingPlan 校验与限制', () => {
         ),
       'INVALID_ARGUMENT',
     );
-    // 跨阶段 sampler 位置不同 → 拒绝（同一 texture unit 只有一个 sampler 状态）。
-    expectEngineError(
-      () =>
-        mk(
-          meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 1 })] }),
-          meta({ textures: [tex('sampled-texture', 'uA', { group: 0, binding: 0 }, { group: 0, binding: 2 })] }),
-        ),
-      'INVALID_ARGUMENT',
+    // 跨阶段 sampler 位置不同（同一纹理、VS 用 sampA、FS 用 sampB）→ 拆成两个
+    // texture unit，各绑定同一纹理与自己的 sampler（WebGL2 每个 unit 只有一个 sampler 状态）。
+    const split = mk(
+      meta({
+        textures: [
+          tex(
+            'sampled-texture',
+            'uA_vs',
+            { group: 0, binding: 0, name: 'albedo' },
+            { group: 0, binding: 1, name: 'sampA' },
+          ),
+        ],
+      }),
+      meta({
+        textures: [
+          tex(
+            'sampled-texture',
+            'uA_fs',
+            { group: 0, binding: 0, name: 'albedo' },
+            { group: 0, binding: 2, name: 'sampB' },
+          ),
+        ],
+      }),
     );
-    // sampler 位置相同但 WGSL sampler 变量不同 → 拒绝。
+    expect(
+      split.textures.map((entry) => ({
+        glslName: entry.glslName,
+        glslNames: entry.glslNames,
+        textureUnit: entry.textureUnit,
+        sampler: entry.sampler,
+        stages: entry.stages,
+      })),
+    ).toEqual([
+      {
+        glslName: 'uA_vs',
+        glslNames: { vertex: 'uA_vs' },
+        textureUnit: 0,
+        sampler: { group: 0, binding: 1, name: 'sampA' },
+        stages: ['vertex'],
+      },
+      {
+        glslName: 'uA_fs',
+        glslNames: { fragment: 'uA_fs' },
+        textureUnit: 1,
+        sampler: { group: 0, binding: 2, name: 'sampB' },
+        stages: ['fragment'],
+      },
+    ]);
+    // sampler 位置相同但 WGSL sampler 变量不同 → 拒绝（同一绑定位置不能对应两个资源）。
     expectEngineError(
       () =>
         mk(

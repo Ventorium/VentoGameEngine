@@ -522,6 +522,36 @@ describe('accessor / bufferView / 索引类型与交错布局', () => {
       expect(error.details?.path).toBe('accessors[2].type');
     }
   });
+  test('省略 bufferView 的 accessor 按 glTF 2.0 零初始化（POSITION / NORMAL / indices）', () => {
+    const asset = parseGltfJson({
+      asset: { version: '2.0' },
+      accessors: [
+        { componentType: 5126, count: 3, type: 'VEC3' },
+        { componentType: 5126, count: 3, type: 'VEC3' },
+        { componentType: 5123, count: 3, type: 'SCALAR' },
+      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }],
+    });
+    const mesh = asset.meshes[0]!.primitives[0]!.mesh;
+    expect(Array.from(mesh.positions)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(Array.from(mesh.normals)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(Array.from(mesh.indices)).toEqual([0, 0, 0]);
+    expect(mesh.bounds).toEqual({ min: [0, 0, 0], max: [0, 0, 0] });
+
+    // glTF 2.0：省略 bufferView 时 byteOffset 必须为 0。
+    const error = expectEngineError(
+      () =>
+        parseGltfJson({
+          asset: { version: '2.0' },
+          accessors: [
+            { componentType: 5126, count: 3, type: 'VEC3', byteOffset: 4 },
+          ],
+          meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+        }),
+      'INVALID_ARGUMENT',
+    );
+    expect(error.details?.path).toBe('accessors[0].byteOffset');
+  });
 });
 
 describe('节点层次、TRS / matrix、场景选择与多 primitive 实例', () => {

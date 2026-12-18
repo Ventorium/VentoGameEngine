@@ -1293,6 +1293,9 @@ describe('第七轮验收 — ADR-0019 §7 BindGroup draw 时解析', () => {
       { method: 'bindBufferRange', args: [UNIFORM_BUFFER, 1, glUboB, 256, 128] },
       { method: 'bindBufferRange', args: [UNIFORM_BUFFER, 2, glUboC, 256, 64] },
     ]);
+    // 同一纹理 (group 0, binding 2) 在 vertex 阶段无 sampler、fragment 阶段用 sampler0：
+    // WebGL2 每个 unit 只有一个 sampler 状态，必须拆成两个 unit——vertex unit 显式
+    // bindSampler(0, null) 使用纹理自身采样参数，fragment unit 绑定 sampler0。
     expect(
       gl.calls.filter((call) =>
         ['activeTexture', 'bindTexture', 'bindSampler'].includes(call.method),
@@ -1300,13 +1303,16 @@ describe('第七轮验收 — ADR-0019 §7 BindGroup draw 时解析', () => {
     ).toEqual([
       { method: 'activeTexture', args: [TEXTURE0] },
       { method: 'bindTexture', args: [TEXTURE_2D, glTexA] },
-      { method: 'bindSampler', args: [0, glSampler0] },
+      { method: 'bindSampler', args: [0, null] },
       { method: 'activeTexture', args: [TEXTURE0 + 1] },
-      { method: 'bindTexture', args: [TEXTURE_2D, glTexB] },
-      { method: 'bindSampler', args: [1, glSampler1] },
+      { method: 'bindTexture', args: [TEXTURE_2D, glTexA] },
+      { method: 'bindSampler', args: [1, glSampler0] },
       { method: 'activeTexture', args: [TEXTURE0 + 2] },
+      { method: 'bindTexture', args: [TEXTURE_2D, glTexB] },
+      { method: 'bindSampler', args: [2, glSampler1] },
+      { method: 'activeTexture', args: [TEXTURE0 + 3] },
       { method: 'bindTexture', args: [TEXTURE_2D, glTexC] },
-      { method: 'bindSampler', args: [2, glSampler2] },
+      { method: 'bindSampler', args: [3, glSampler2] },
     ]);
     expect(callsOf(gl, 'drawArrays')).toHaveLength(1);
 
